@@ -15,8 +15,8 @@ use std::fmt;
 
 use super::cnf::{Cnf, Lit, Model, Var};
 
-/// Configurable resource limits. The search stops with [`Outcome::Unknown`]
-/// once any of them is reached.
+/// Configurable resource limits for each call to [`Solver::solve`]. The
+/// search stops with [`Outcome::Unknown`] when a limit prevents further work.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Limits {
     /// Maximum number of conflicts analysed.
@@ -72,7 +72,7 @@ pub enum Outcome {
     Unknown(ResourceLimit),
 }
 
-/// Counters describing one search.
+/// Counters accumulated across searches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Statistics {
     /// Conflicts analysed.
@@ -301,6 +301,7 @@ pub struct Solver {
     conflicts_since_restart: u64,
     restart_index: u64,
     stats: Statistics,
+    stats_at_search_start: Statistics,
     model: Option<Model>,
     #[cfg(test)]
     backjump_log: Vec<(usize, usize)>,
@@ -347,6 +348,7 @@ impl Solver {
             conflicts_since_restart: 0,
             restart_index: 1,
             stats: Statistics::default(),
+            stats_at_search_start: Statistics::default(),
             model: None,
             #[cfg(test)]
             backjump_log: Vec::new(),
@@ -373,8 +375,9 @@ impl Solver {
 
     /// Searches for a model of the formula.
     ///
-    /// Calling `solve` again starts a fresh search that keeps the learned
-    /// clauses; the [`Statistics`] counters accumulate across calls.
+    /// Calling `solve` again starts a fresh search with a fresh resource
+    /// budget and keeps the learned clauses. The [`Statistics`] counters
+    /// accumulate across calls.
     pub fn solve(&mut self) -> Outcome {
         self.reset_search();
         self.decay = if 0.0 < self.config.var_decay && self.config.var_decay < 1.0 {
@@ -452,6 +455,7 @@ impl Solver {
         self.conflicts_since_restart = 0;
         self.restart_index = 1;
         self.model = None;
+        self.stats_at_search_start = self.stats;
     }
 
     fn literal_value(&self, lit: Lit) -> Lbool {
@@ -569,6 +573,24 @@ impl Solver {
                 return Propagate::Conflict(clause);
             }
         }
+        // A completed propagation pass must leave every clause satisfied or
+        // with at least two unassigned literals, even after a backjump.
+        #[cfg(test)]
+        for (id, clause) in self.clauses.iter().enumerate() {
+            assert!(
+                clause
+                    .iter()
+                    .any(|&lit| self.literal_value(lit) == Lbool::True)
+                    || clause
+                        .iter()
+                        .filter(|&&lit| self.literal_value(lit) == Lbool::Undef)
+                        .take(2)
+                        .count()
+                        == 2,
+                "propagation missed unit or conflicting clause {id} at level {}: {clause:?}",
+                self.trail_lim.len()
+            );
+        }
         Propagate::Complete
     }
 
@@ -637,12 +659,21 @@ impl Solver {
 
     fn learn_from(&mut self, conflict: ClauseId) {
         let conflict_level = self.trail_lim.len();
-        let learnt = self.analyze(conflict);
-        let target = learnt[1..]
+        let mut learnt = self.analyze(conflict);
+        let backjump = learnt
             .iter()
-            .map(|lit| self.level[lit.var().0 as usize])
-            .max()
-            .unwrap_or(0);
+            .enumerate()
+            .skip(1)
+            .map(|(index, lit)| (index, self.level[lit.var().0 as usize]))
+            .max_by_key(|&(_, level)| level);
+        let target = if let Some((index, level)) = backjump {
+            // Keep a literal at the backjump level in the second watch
+            // slot so that later backtracking preserves the watch invariant.
+            learnt.swap(1, index);
+            level
+        } else {
+            0
+        };
         self.stats.learned_clauses += 1;
         if target + 2 <= conflict_level {
             self.stats.backjumps += 1;
@@ -698,9 +729,18 @@ impl Solver {
 
     fn reached(&self, resource: ResourceLimit) -> bool {
         let (used, limit) = match resource {
-            ResourceLimit::Conflicts => (self.stats.conflicts, self.limits.conflicts),
-            ResourceLimit::Decisions => (self.stats.decisions, self.limits.decisions),
-            ResourceLimit::Propagations => (self.stats.propagations, self.limits.propagations),
+            ResourceLimit::Conflicts => (
+                self.stats.conflicts - self.stats_at_search_start.conflicts,
+                self.limits.conflicts,
+            ),
+            ResourceLimit::Decisions => (
+                self.stats.decisions - self.stats_at_search_start.decisions,
+                self.limits.decisions,
+            ),
+            ResourceLimit::Propagations => (
+                self.stats.propagations - self.stats_at_search_start.propagations,
+                self.limits.propagations,
+            ),
         };
         limit.is_some_and(|limit| used >= limit)
     }
@@ -1286,27 +1326,54 @@ mod tests {
             conflicts: Some(4),
             ..Limits::none()
         });
-        assert_eq!(solver.solve(), Outcome::Unknown(ResourceLimit::Conflicts));
-        assert_eq!(solver.statistics().conflicts, 4);
+        for calls in 1..=2 {
+            assert_eq!(solver.solve(), Outcome::Unknown(ResourceLimit::Conflicts));
+            assert_eq!(solver.statistics().conflicts, calls * 4);
+        }
         assert_eq!(ResourceLimit::Conflicts.to_string(), "conflicts");
 
         let mut solver = Solver::new(cnf.clone()).limits(Limits {
             decisions: Some(1),
             ..Limits::none()
         });
-        assert_eq!(solver.solve(), Outcome::Unknown(ResourceLimit::Decisions));
-        assert_eq!(solver.statistics().decisions, 1);
+        for calls in 1..=2 {
+            assert_eq!(solver.solve(), Outcome::Unknown(ResourceLimit::Decisions));
+            assert_eq!(solver.statistics().decisions, calls);
+        }
 
         let mut solver = Solver::new(cnf).limits(Limits {
             propagations: Some(5),
             ..Limits::none()
         });
-        assert_eq!(
-            solver.solve(),
-            Outcome::Unknown(ResourceLimit::Propagations)
-        );
-        assert_eq!(solver.statistics().propagations, 5);
+        for calls in 1..=2 {
+            assert_eq!(
+                solver.solve(),
+                Outcome::Unknown(ResourceLimit::Propagations)
+            );
+            assert_eq!(solver.statistics().propagations, calls * 5);
+        }
         assert_eq!(solver.model(), None);
+    }
+
+    #[test]
+    fn repeated_solves_with_finite_limits_can_reach_sat() {
+        let mut solver = Solver::new(Cnf::from_clauses(1, [[pos(0)]]).unwrap()).limits(Limits {
+            propagations: Some(1),
+            ..Limits::none()
+        });
+        for calls in 1..=2 {
+            assert_eq!(solver.solve(), Outcome::Sat(model(&[true])));
+            assert_eq!(solver.statistics().propagations, calls);
+        }
+
+        let mut solver = Solver::new(Cnf::new(1)).limits(Limits {
+            decisions: Some(1),
+            ..Limits::none()
+        });
+        for calls in 1..=2 {
+            assert_eq!(solver.solve(), Outcome::Sat(model(&[false])));
+            assert_eq!(solver.statistics().decisions, calls);
+        }
     }
 
     #[test]
