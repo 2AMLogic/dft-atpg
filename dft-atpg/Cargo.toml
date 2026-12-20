@@ -1,0 +1,12 @@
+[package]
+name = "dft-atpg"
+description = "Clean-room MIT Rust scan-chain DRC/insertion, 64-way bit-parallel fault simulator, and PODEM/CDCL-SAT stuck-at and transition-delay ATPG engine. Placeholder release: no functionality yet."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["eda", "dft", "atpg", "fault-simulation", "scan-chain"]
+categories = ["science", "command-line-utilities"]

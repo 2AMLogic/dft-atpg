@@ -1,0 +1,30 @@
+# Rust
+target/
+*.rs.bk
+
+# Python (oracle harnesses, benches)
+.venv/
+__pycache__/
+*.pyc
+
+# EDA / solver scratch outputs
+*.vcd
+*.fst
+*.raw
+*.spef
+*.sdf
+*.stil
+*.osdi
+*.so
+*.dylib
+
+# Environment
+.env
+.env.local
+*.local
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
