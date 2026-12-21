@@ -1,0 +1,51 @@
+//! The structural netlist single-stuck-at fault analysis and simulation
+//! share.
+//!
+//! A [`Netlist`] is a directed acyclic graph of primitive gates
+//! ([`GateKind`]) joined by nets:
+//!
+//! - A **net** ([`NetId`]) has exactly one [`Driver`]: a primary input, a
+//!   scan cell output or a gate output. As a fault site the net is the
+//!   *stem*: a fault there is seen by everything that reads the net.
+//! - A **sink pin** ([`PinId`]) is one place where one net is read: an input
+//!   position of a gate, a primary output or a scan cell data input
+//!   ([`Sink`]). Each is a *fanout branch* of its net: a fault there is seen
+//!   by that reader alone. Two inputs of one gate tied to the same net are
+//!   two pins. [`Netlist::fanout`] lists the pins of a net, and a net with
+//!   one pin still has a stem and a pin; treating the two as one fault site
+//!   is left to the fault universe.
+//! - A **scan cell** ([`ScanCellId`]) cuts the graph at a state element. The
+//!   net it drives is a *pseudo-primary input* and the pin it captures is a
+//!   *pseudo-primary output*, with no edge from one to the other.
+//!
+//! [`Netlist::combinational_inputs`] and [`Netlist::combinational_outputs`]
+//! are the whole controllable and observable boundary of the combinational
+//! logic, and [`Netlist::topological_order`] evaluates it driver before
+//! sink. A [`NetlistBuilder`] accepts declarations in any order and reports
+//! invalid connectivity as a [`NetlistError`].
+//!
+//! ```
+//! use dft_atpg::fault::{Driver, GateKind, NetlistBuilder};
+//!
+//! let mut builder = NetlistBuilder::new();
+//! let (a, b, y) = (builder.net("a"), builder.net("b"), builder.net("y"));
+//! builder.add_primary_input(a);
+//! builder.add_primary_input(b);
+//! let nand = builder.add_gate(GateKind::Nand, y, &[a, b]);
+//! builder.add_primary_output(y);
+//! let netlist = builder.build()?;
+//!
+//! assert_eq!(netlist.driver(y), Driver::Gate(nand));
+//! assert_eq!(netlist.fanout(a), [netlist.gate(nand).input_pin(0)]);
+//! assert_eq!(netlist.topological_order(), [nand]);
+//! # Ok::<(), dft_atpg::fault::NetlistError>(())
+//! ```
+
+mod netlist;
+mod primitive;
+
+pub use netlist::{
+    Driver, Gate, GateId, NetId, Netlist, NetlistBuilder, NetlistError, Pin, PinId, ScanCell,
+    ScanCellId, Sink, MAX_REPORTED_CYCLE_NETS,
+};
+pub use primitive::{Arity, GateKind};
