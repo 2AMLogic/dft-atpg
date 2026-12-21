@@ -128,7 +128,7 @@ RULES = (
     _rule(
         "third-party-origin",
         False,
-        rf"^[\"']?{_ORIGIN_KEYS}[\"']?\s*[:=]\s*[\"']?{_ARTICLES}\S*?{_THIRD_PARTY}",
+        rf"(?<![\w.-])[\"'`*_]*{_ORIGIN_KEYS}[\"'`*_]*\s*[:=][\s\"'`*_]*{_ARTICLES}\S*?{_THIRD_PARTY}",
         "origin field names a third-party tool",
         _REWORD,
     ),

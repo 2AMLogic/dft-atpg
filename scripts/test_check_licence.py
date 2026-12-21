@@ -276,6 +276,28 @@ class FixtureProvenanceTests(GuardTestCase):
             "f/c.v:1: [third-party-origin]",
         )
 
+    def test_third_party_origin_field_after_entry_prefix_fails(self) -> None:
+        # The fixtures README the policy prescribes is a list or a table.
+        self.repo.write("f/a.md", "- Source: Atalanta distribution\n")
+        self.repo.write("f/b.md", "* `c17.bench` - Source: Atalanta distribution\n")
+        self.repo.write("f/c.md", "| c17.bench | Source: Atalanta distribution |\n")
+        self.repo.write("f/d.md", "**Source:** Atalanta distribution\n")
+        self.repo.write("f/e.md", "1. Source: Atalanta distribution\n")
+        self.repo.write("f/f.md", "- origin: https://example.org/atalanta/c880.test\n")
+        self.assert_fails(
+            "f/a.md:1: [third-party-origin]",
+            "f/b.md:1: [third-party-origin]",
+            "f/c.md:1: [third-party-origin]",
+            "f/d.md:1: [third-party-origin]",
+            "f/e.md:1: [third-party-origin]",
+            "f/f.md:1: [third-party-origin]",
+        )
+
+    def test_origin_key_inside_a_longer_word_passes(self) -> None:
+        self.repo.write("f/a.md", "- open-source: Atalanta-style naming only\n")
+        self.repo.write("f/b.md", "- resource: the Fault tool is not named here\n")
+        self.assert_passes()
+
     def test_citations_and_original_constructions_pass(self) -> None:
         self.repo.write(
             "dft-atpg/tests/fixtures/and_tree.bench",
