@@ -1069,10 +1069,69 @@ fn problems_are_reported_in_the_documented_order() {
 }
 
 #[test]
-#[should_panic(expected = "net 7 was not created by this builder")]
-fn a_builder_refuses_a_net_it_did_not_create() {
+#[should_panic(expected = "net 2 is out of range: this builder's net count is 2")]
+fn a_builder_refuses_a_net_index_out_of_its_range() {
     let mut builder = NetlistBuilder::new();
-    builder.add_primary_input(NetId(7));
+    let [_, last] = nets(&mut builder, ["a", "b"]);
+    builder.add_primary_input(last);
+    builder.add_primary_input(NetId(last.0 + 1));
+}
+
+#[test]
+fn an_identity_is_an_index_and_is_not_tied_to_its_graph() {
+    // Two live builders give their first net the same identity.
+    let mut theirs = NetlistBuilder::new();
+    let mut ours = NetlistBuilder::new();
+    let foreign = theirs.net("theirs");
+    let local = ours.net("ours");
+    assert_eq!(foreign, local);
+
+    // Nothing tells the two apart, so `ours` takes `foreign` for its own
+    // net, and so does the netlist built from it.
+    ours.add_primary_input(local);
+    ours.add_primary_output(foreign);
+    let netlist = build(ours);
+    let output = netlist.pin(netlist.primary_outputs()[0]);
+    assert_eq!(netlist.net_name(output.net), "ours");
+    assert_eq!(netlist.net_name(foreign), "ours");
+    assert_eq!(netlist.driver(foreign), Driver::PrimaryInput(0));
+}
+
+#[test]
+fn a_netlist_refuses_an_identity_out_of_its_range() {
+    let netlist = build(scan_counter());
+    // One past the last identity of each kind.
+    let net = NetId(id(netlist.num_nets()));
+    let gate = GateId(id(netlist.num_gates()));
+    let pin = PinId(id(netlist.num_pins()));
+    let cell = ScanCellId(id(netlist.num_scan_cells()));
+    let lookups: [(&str, &dyn Fn()); 7] = [
+        ("net_name", &|| {
+            netlist.net_name(net);
+        }),
+        ("driver", &|| {
+            netlist.driver(net);
+        }),
+        ("fanout", &|| {
+            netlist.fanout(net);
+        }),
+        ("net_level", &|| {
+            netlist.net_level(net);
+        }),
+        ("gate", &|| {
+            netlist.gate(gate);
+        }),
+        ("pin", &|| {
+            netlist.pin(pin);
+        }),
+        ("scan_cell", &|| {
+            netlist.scan_cell(cell);
+        }),
+    ];
+    for (name, lookup) in lookups {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(lookup));
+        assert!(outcome.is_err(), "{name} took an identity out of range");
+    }
 }
 
 #[test]

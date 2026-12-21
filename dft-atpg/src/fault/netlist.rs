@@ -15,6 +15,12 @@ use super::primitive::GateKind;
 macro_rules! id_type {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
+        ///
+        /// The identity is a bare index and does not record which graph it
+        /// belongs to. Keep it with the graph that issued it, which is one
+        /// [`NetlistBuilder`] and the [`Netlist`] built from it: in any
+        /// other graph it is either out of range or names an unrelated
+        /// object, and only the first of those is detected.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct $name(pub u32);
 
@@ -211,9 +217,11 @@ pub enum NetlistError {
     MultipleDrivers {
         /// The name of the net.
         net: String,
-        /// The driver declared first.
+        /// The driver met first in the order
+        /// [`build`](NetlistBuilder::build) takes the drivers, which need
+        /// not be the one declared first.
         first: Driver,
-        /// The conflicting driver.
+        /// The conflicting driver, met later in that order.
         second: Driver,
     },
     /// A net is declared a primary output more than once.
@@ -304,9 +312,14 @@ impl std::error::Error for NetlistError {}
 ///
 /// # Panics
 ///
-/// Every method that takes a [`NetId`] panics if the id was not returned by
-/// [`net`](NetlistBuilder::net) on this builder. The builder panics rather
-/// than hold more than `u32::MAX` nets, gates, scan cells or pins.
+/// Every method that takes a [`NetId`] panics if its index is not below the
+/// number of nets [`net`](NetlistBuilder::net) has created on this builder.
+/// Nothing else is checked: a [`NetId`] from another builder whose index is
+/// in range here is accepted and names the net this builder created at that
+/// index. Keeping each id with its own builder is up to the caller.
+///
+/// The builder panics rather than hold more than `u32::MAX` nets, gates,
+/// scan cells or pins.
 #[derive(Clone, Debug, Default)]
 pub struct NetlistBuilder {
     net_names: Vec<String>,
@@ -385,11 +398,14 @@ impl NetlistBuilder {
         gate
     }
 
+    /// Panics unless `net` is the index of a net this builder has created.
+    /// Whether this builder is the one that returned it cannot be told.
     fn check(&self, net: NetId) {
         assert!(
             net.index() < self.net_names.len(),
-            "net {} was not created by this builder",
-            net.0
+            "net {} is out of range: this builder's net count is {}",
+            net.0,
+            self.net_names.len()
         );
     }
 
@@ -554,8 +570,10 @@ impl NetlistBuilder {
 ///
 /// # Panics
 ///
-/// Every method that takes an identity panics if it does not name an object
-/// of this netlist.
+/// Every method that takes an identity panics if its index is out of range
+/// for this netlist. Nothing else is checked: an identity from another
+/// netlist or builder whose index is in range here is accepted and names
+/// the object this netlist holds at that index.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Netlist {
     net_names: Vec<String>,
