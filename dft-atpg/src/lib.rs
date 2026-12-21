@@ -3,6 +3,7 @@
 
 pub mod fault;
 pub mod sat;
+pub mod scan;
 
 #[cfg(test)]
 mod tests {
