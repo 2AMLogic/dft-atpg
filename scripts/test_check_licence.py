@@ -203,11 +203,66 @@ class CopyleftHeaderTests(GuardTestCase):
             "tests/fixtures/c17.bench:1: [copyleft-licence-field]",
         )
 
+    def test_later_copyleft_terms_in_expressions_fail(self) -> None:
+        self.repo.write(
+            "tools/gen/Cargo.toml", '[package]\nlicense = "MIT AND GPL-2.0-only"\n'
+        )
+        self.repo.write(
+            "tests/fixtures/c17.bench",
+            "# License: (Apache-2.0 WITH LLVM-exception OR (MIT AND LGPL-2.1-only))\n",
+        )
+        self.repo.write(
+            "src/long.rs",
+            "// SPDX-License-Identifier: " + "Apache-2.0 AND " * 20 + "AGPL-3.0-only\n",
+        )
+        self.assert_fails(
+            "tools/gen/Cargo.toml:2: [copyleft-licence-field]",
+            "tests/fixtures/c17.bench:1: [copyleft-licence-field]",
+            "src/long.rs:1: [spdx-copyleft]",
+            "AGPL-3.0-only",
+        )
+
+    def test_wrapped_licence_fields_fail_at_the_opening_line(self) -> None:
+        self.repo.write(
+            "f/a.bench",
+            "# fixture\n# License: GNU Lesser General Public\n# License, version 2.1\n",
+        )
+        self.repo.write(
+            "f/b.c", "/* SPDX-License-Identifier: MIT OR\n * GPL-3.0-only\n */\n"
+        )
+        self.repo.write(
+            "f/c.v", "// License: (MIT OR\n// LGPL-2.1-only)\nmodule c; endmodule\n"
+        )
+        self.assert_fails(
+            "f/a.bench:2: [copyleft-licence-field]",
+            "f/b.c:1: [spdx-copyleft]",
+            "f/c.v:1: [copyleft-licence-field]",
+        )
+
+    def test_licence_expressions_end_at_the_value_boundary(self) -> None:
+        self.repo.write(
+            "f/a.json", '{"license": "MIT OR ISC", "note": "GPL-3.0-only"}\n'
+        )
+        self.repo.write(
+            "f/b.bench",
+            "# License: MIT\n# Note: GPL-3.0-only is mentioned in the policy.\n",
+        )
+        self.repo.write(
+            "f/c.rs", "// SPDX-License-Identifier: MIT; policy mentions GPL-3.0-only\n"
+        )
+        self.assert_passes()
+
     def test_permissive_declarations_pass(self) -> None:
         self.repo.write("a.rs", "// SPDX-License-Identifier: MIT\n")
         self.repo.write("b.rs", "// SPDX-License-Identifier: MIT OR Apache-2.0\n")
         self.repo.write("c.rs", "// SPDX-License-Identifier: BSD-3-Clause\n")
-        self.repo.write("Cargo.toml", '[workspace.package]\nlicense = "MIT"\n')
+        self.repo.write(
+            "Cargo.toml",
+            '[workspace.package]\nlicense = "(Apache-2.0 WITH LLVM-exception) OR MIT"\n',
+        )
+        self.repo.write(
+            "d.rs", "// SPDX-License-Identifier: " + "Apache-2.0 AND " * 20 + "MIT\n"
+        )
         self.assert_passes()
 
     def test_naming_a_copyleft_licence_in_prose_passes(self) -> None:
@@ -292,6 +347,42 @@ class FixtureProvenanceTests(GuardTestCase):
             "f/e.md:1: [third-party-origin]",
             "f/f.md:1: [third-party-origin]",
         )
+
+    def test_wrapped_origin_fields_fail_at_the_opening_line(self) -> None:
+        self.repo.write(
+            "f/a.bench", "# fixture\n# Provenance:\n# Atalanta distribution\n"
+        )
+        self.repo.write(
+            "f/b.c", "/*\n * Source: the upstream\n * Fault toolchain\n */\n"
+        )
+        self.repo.write("f/c.v", "// Origin:\n// https://example.org/atalanta/c17\n")
+        self.assert_fails(
+            "f/a.bench:2: [third-party-origin]",
+            "f/b.c:2: [third-party-origin]",
+            "f/c.v:1: [third-party-origin]",
+        )
+
+    def test_origin_fields_do_not_join_unrelated_records(self) -> None:
+        self.repo.write(
+            "f/a.bench", "# Provenance:\n# Note: Atalanta was run as an oracle.\n"
+        )
+        self.repo.write(
+            "f/b.bench", "# Provenance:\n#\n# Atalanta was run as an oracle.\n"
+        )
+        self.repo.write("f/c.md", "Provenance:\nAtalanta was run as an oracle.\n")
+        self.repo.write(
+            "f/d.c", "/* Provenance: */\n/* Atalanta was run as an oracle. */\n"
+        )
+        self.repo.write(
+            "f/e.bench", "# Provenance:\n# - Atalanta was run as an oracle.\n"
+        )
+        self.repo.write(
+            "f/f.v", "// Provenance:\n/* Atalanta was run as an oracle. */\n"
+        )
+        self.repo.write(
+            "f/g.json", '{"provenance":"","oracle":"Atalanta was run as an oracle"}\n'
+        )
+        self.assert_passes()
 
     def test_origin_key_inside_a_longer_word_passes(self) -> None:
         self.repo.write("f/a.md", "- open-source: Atalanta-style naming only\n")

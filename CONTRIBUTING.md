@@ -63,9 +63,8 @@ record lives in the file, so it travels with it.
   expected values by hand, or rerun the generating script and compare.
 - Each oracle record states the tool, version and command, and the diff holds
   nothing from that tool's distribution.
-- The route was followed: a pull request that changes engine code, tests or
-  fixtures changes nothing under `docs/specs/`, and a spec pull request changes
-  nothing else.
+- Changes under `docs/specs/` or to `docs/sources.md` follow
+  [the spec route for copyleft sources](#the-spec-route-for-copyleft-sources).
 - Text whose identifiers, comments or structure look like another tool's is
   questioned, whatever the licence check says.
 
@@ -83,15 +82,16 @@ changing both files in the same way still fails.
 **Every tracked file.** The scan reads every regular file `git ls-files`
 reports: sources, fixtures, manifests, documentation and tooling. A newly
 added file is covered wherever it is placed, with no list to update. Symlinks
-and submodule entries are not followed. Comment markers and line wrapping are
-removed before matching, so a notice wrapped over a comment block is still
-found. Matching ignores case, except for the tool name `Fault`.
+and submodule entries are not followed. The scan recognizes declarations
+continued on adjacent comment lines. A new field, a blank line or the end of
+the comment ends the declaration. Findings for wrapped fields point to the
+opening line. Matching ignores case, except for the tool name `Fault`.
 
 | Rule | Fails on | Example |
 |---|---|---|
-| `spdx-copyleft` | An SPDX tag naming a GPL, LGPL or AGPL licence | `SPDX-License-Identifier: GPL-3.0-or-later` |
+| `spdx-copyleft` | An SPDX tag with a GPL, LGPL or AGPL term anywhere in its expression | `SPDX-License-Identifier: MIT OR GPL-3.0-or-later` |
 | `copyleft-grant` | A notice granting use under a GPL-family licence, by full name or abbreviation | `under the terms of the GNU General Public License`, `released under the GPLv2` |
-| `copyleft-licence-field` | A `license` or `licence` metadata field naming a GPL-family licence | `license = "GPL-3.0-only"`, `License: LGPL-2.1` |
+| `copyleft-licence-field` | A `license` or `licence` metadata field with a GPL-family licence anywhere in its expression or as its stated licence name | `license = "MIT AND GPL-3.0-only"`, `License: LGPL-2.1` |
 | `third-party-copy` | A statement that text was copied, imported, taken, lifted, borrowed, vendored, ported, transliterated, translated, transcribed, adapted or downloaded from a third party | `copied from Atalanta`, `ported from a third-party ATPG tool` |
 | `third-party-origin` | A `Source:`, `Origin:`, `Provenance:`, `Upstream:`, `Based-on:` or `Copied-from:` style field whose value begins with a third party | `Source: Atalanta distribution` |
 
