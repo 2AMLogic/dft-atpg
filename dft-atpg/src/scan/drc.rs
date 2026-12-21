@@ -14,7 +14,8 @@ use std::fmt;
 
 use crate::fault::Driver;
 
-use super::{design::is_identifier, Design, Reset, SCAN_EN, SCAN_IN, SCAN_OUT};
+use super::design::{is_identifier, is_keyword};
+use super::{Design, Reset, SCAN_EN, SCAN_IN, SCAN_OUT};
 
 /// The largest number of problems a [`Diagnostics`] lists.
 pub const MAX_REPORTED_DIAGNOSTICS: usize = 16;
@@ -31,6 +32,16 @@ pub enum Diagnostic {
         /// The name.
         name: String,
         /// What it names: `"module"`, `"net"` or `"flip-flop"`.
+        what: &'static str,
+    },
+    /// The module or a net has the name of a Verilog keyword, which the
+    /// stitched netlist cannot declare. A flip-flop may have such a name:
+    /// the netlist declares only nets derived from it, such as `wire_sd`
+    /// for a flip-flop called `wire`.
+    Keyword {
+        /// The name.
+        name: String,
+        /// What it names: `"module"` or `"net"`.
         what: &'static str,
     },
     /// Two flip-flops have the same name.
@@ -96,6 +107,9 @@ impl fmt::Display for Diagnostic {
             Diagnostic::NoFlipFlops => f.write_str("the design has no flip-flop to stitch"),
             Diagnostic::NotAnIdentifier { name, what } => {
                 write!(f, "the {what} `{name}` is not a plain Verilog identifier")
+            }
+            Diagnostic::Keyword { name, what } => {
+                write!(f, "the {what} `{name}` is a Verilog keyword")
             }
             Diagnostic::DuplicateFlipFlop { name } => {
                 write!(f, "two flip-flops are named `{name}`")
@@ -204,25 +218,35 @@ impl fmt::Display for Diagnostics {
 
 impl std::error::Error for Diagnostics {}
 
+/// Returns the reason the stitched netlist cannot declare `name`, which
+/// names a `what`, or `None` if it can.
+fn undeclarable(name: &str, what: &'static str) -> Option<Diagnostic> {
+    if !is_identifier(name) {
+        Some(Diagnostic::NotAnIdentifier {
+            name: name.to_owned(),
+            what,
+        })
+    } else if is_keyword(name) {
+        Some(Diagnostic::Keyword {
+            name: name.to_owned(),
+            what,
+        })
+    } else {
+        None
+    }
+}
+
 /// Checks `design` for stitching `chains` chains, in the order
 /// [`Design::drc`](super::Design::drc) documents.
 pub(super) fn check(design: &Design, chains: usize) -> Diagnostics {
     let netlist = design.netlist();
     let mut found = Diagnostics::default();
 
-    if !is_identifier(design.module()) {
-        found.push(Diagnostic::NotAnIdentifier {
-            name: design.module().to_owned(),
-            what: "module",
-        });
-    }
-    for net in netlist.nets() {
-        let name = netlist.net_name(net);
-        if !is_identifier(name) {
-            found.push(Diagnostic::NotAnIdentifier {
-                name: name.to_owned(),
-                what: "net",
-            });
+    let declared = std::iter::once((design.module(), "module"))
+        .chain(netlist.nets().map(|net| (netlist.net_name(net), "net")));
+    for (name, what) in declared {
+        if let Some(problem) = undeclarable(name, what) {
+            found.push(problem);
         }
     }
     let mut order: Vec<_> = netlist.scan_cells().collect();

@@ -17,8 +17,9 @@
 //!   ([`Reset::Synchronous`]): while its net is 1, the next state is its
 //!   `value` whatever the data input is. [`Reset::Asynchronous`] is not
 //!   supported.
-//! - Every name is a plain Verilog identifier and no net is called
-//!   `scan_in`, `scan_out` or `scan_en`.
+//! - Every name is a plain Verilog identifier, neither the module nor a
+//!   net is named after a Verilog keyword of IEEE 1364, and no net is
+//!   called `scan_in`, `scan_out` or `scan_en`.
 //! - At least one flip-flop, and a chain count from 1 up to the number of
 //!   flip-flops.
 //!
