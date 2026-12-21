@@ -133,8 +133,10 @@ impl Design {
     /// [`MAX_REPORTED_DIAGNOSTICS`] of them, checking in this order and,
     /// within one kind of problem, in the order given:
     ///
-    /// 1. [`Diagnostic::NotAnIdentifier`]: the module, then every net in
-    ///    identity order, then every flip-flop in name order
+    /// 1. [`Diagnostic::NotAnIdentifier`] or [`Diagnostic::Keyword`], at
+    ///    most one per name: the module, then every net in identity order;
+    ///    then [`Diagnostic::NotAnIdentifier`] alone for every flip-flop in
+    ///    name order
     /// 2. [`Diagnostic::DuplicateFlipFlop`], in name order
     /// 3. [`Diagnostic::NoFlipFlops`], when the design has none, in
     ///    which case rules 4 and 5 have nothing to find
@@ -144,7 +146,7 @@ impl Design {
     ///    in name order
     /// 5. [`Diagnostic::AsynchronousControl`], in flip-flop name order
     /// 6. [`Diagnostic::ReservedName`]: `scan_in`, `scan_out` and
-    ///    `scan_en` as nets, then the module named as the flip-flop model
+    ///    `scan_en` as nets, in that order
     /// 7. [`Diagnostic::NoChains`] for a chain count of 0, or
     ///    [`Diagnostic::TooManyChains`] for one above the flip-flop count
     ///

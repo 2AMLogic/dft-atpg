@@ -856,6 +856,138 @@ fn names_that_are_not_plain_identifiers_are_diagnosed() {
     );
 }
 
+/// The `toggle` fixture in a module called `module`, with its flip-flop
+/// called `flip_flop` and one more net: `extra`, which an inverter drives
+/// from `f`.
+///
+/// Provenance: original construction. `f' = ~f` and `extra = ~f`.
+fn named_toggle(module: &str, flip_flop: &str, extra: &str) -> Design {
+    let mut builder = DesignBuilder::new(module);
+    let [clk, _] = inputs(&mut builder, ["clk", "rst"]);
+    let [f, d] = nets(&mut builder, ["f", "d"]);
+    builder.add_gate(GateKind::Not, d, &[f]);
+    builder.add_primary_output(f);
+    let extra = builder.net(extra);
+    builder.add_gate(GateKind::Not, extra, &[f]);
+    builder.add_flip_flop(flip_flop, d, f, Clock::rising(clk), Reset::None);
+    build(builder)
+}
+
+#[test]
+fn a_net_or_module_named_after_a_verilog_keyword_is_diagnosed() {
+    let design = named_toggle("toggle", "f", "wire");
+    let Err(found) = design.stitch(1) else {
+        panic!("a design with a net called `wire` was stitched");
+    };
+    assert_eq!(
+        found.reported(),
+        [Diagnostic::Keyword {
+            name: "wire".to_owned(),
+            what: "net",
+        }]
+    );
+    assert_eq!(
+        found.to_string(),
+        "scan design-rule check found 1 problem:\n  - the net `wire` is a Verilog keyword\n"
+    );
+    assert_eq!(design.drc(1).err(), Some(found));
+
+    let design = named_toggle("module", "f", "spare");
+    assert_eq!(
+        diagnostics(&design, 1).reported(),
+        [Diagnostic::Keyword {
+            name: "module".to_owned(),
+            what: "module",
+        }]
+    );
+    assert_eq!(
+        Diagnostic::Keyword {
+            name: "module".to_owned(),
+            what: "module",
+        }
+        .to_string(),
+        "the module `module` is a Verilog keyword"
+    );
+}
+
+#[test]
+fn every_verilog_keyword_is_diagnosed_as_a_net_name() {
+    assert_eq!(design::KEYWORDS.len(), 124);
+    assert!(
+        design::KEYWORDS.windows(2).all(|pair| pair[0] < pair[1]),
+        "the keywords are not in ascending order"
+    );
+    for keyword in design::KEYWORDS {
+        assert!(design::is_identifier(keyword));
+        assert!(design::is_keyword(keyword));
+        assert_eq!(
+            diagnostics(&named_toggle("toggle", "f", keyword), 1).reported(),
+            [Diagnostic::Keyword {
+                name: keyword.to_owned(),
+                what: "net",
+            }],
+            "{keyword}"
+        );
+    }
+}
+
+#[test]
+fn only_a_whole_lowercase_keyword_is_diagnosed() {
+    for name in [
+        "Wire", "WIRE", "wire_1", "modul", "module_", "alwaysx", "uwire_n", "wi",
+    ] {
+        assert!(!design::is_keyword(name), "{name}");
+    }
+
+    let verilog = stitch(&named_toggle("Wire", "wire", "wire_1"), 1).verilog();
+    assert!(verilog.starts_with("module Wire (\n"), "{verilog}");
+    assert!(verilog.contains("  wire wire_1;\n"), "{verilog}");
+    assert!(
+        verilog.contains("  wire wire_sd;\n"),
+        "a flip-flop may be named after a keyword: {verilog}"
+    );
+    assert!(verilog.contains("  assign wire_1 = ~f;\n"), "{verilog}");
+}
+
+#[test]
+fn keyword_problems_are_reported_name_by_name() {
+    let mut builder = DesignBuilder::new("module");
+    let clk = builder.net("clk");
+    builder.add_primary_input(clk);
+    let (q, d) = (builder.net("q"), builder.net("d"));
+    builder.add_gate(GateKind::Not, d, &[q]);
+    for name in ["always", "fine", "begin", "not a net", "case"] {
+        let net = builder.net(name);
+        builder.add_gate(GateKind::Buf, net, &[q]);
+    }
+    builder.add_flip_flop("wire", d, q, Clock::rising(clk), Reset::None);
+    assert_eq!(
+        diagnostics(&build(builder), 1).reported(),
+        [
+            Diagnostic::Keyword {
+                name: "module".to_owned(),
+                what: "module",
+            },
+            Diagnostic::Keyword {
+                name: "always".to_owned(),
+                what: "net",
+            },
+            Diagnostic::Keyword {
+                name: "begin".to_owned(),
+                what: "net",
+            },
+            Diagnostic::NotAnIdentifier {
+                name: "not a net".to_owned(),
+                what: "net",
+            },
+            Diagnostic::Keyword {
+                name: "case".to_owned(),
+                what: "net",
+            },
+        ]
+    );
+}
+
 #[test]
 fn diagnostics_are_bounded_and_say_how_many_are_missing() {
     let mut builder = DesignBuilder::new("bank");
