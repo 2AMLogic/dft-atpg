@@ -12,6 +12,10 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-22
 
+- **PR #46**: feat: generate tests for a whole fault universe with compaction
+- **PR #45**: feat: add CNF fault miters and a SAT fallback to PODEM
+- **PR #44**: feat: read Yosys constants, vector assigns and escaped bit names
+- **PR #42**: feat: add bounded PODEM test generation for stuck-at faults
 - **PR #39**: feat: add 64-pattern bit-parallel three-valued fault simulator
 - **PR #38**: test: share Boolean gate evaluation between scan and replay tests
 - **PR #37**: feat: parse mapped structural Verilog into fault netlists
@@ -20,6 +24,12 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 - **PR #31**: feat: emit self-checking Verilog testbenches for scan replay
 - **PR #29**: feat: enumerate and structurally collapse stuck-at faults
 - **PR #28**: refactor: reuse the validated flip-flop order in scan insertion
+- **Issue #2** (closed): Combinational and full-scan PODEM + CDCL-SAT stuck-at ATPG with dynamic pattern compaction
+- **Issue #12** (closed): Integrate fault dropping, X-aware pattern compaction and coverage reports
+- **Issue #11** (closed): Encode stuck-at fault miters in CNF and integrate SAT fallback
+- **Issue #41** (closed): Read the constants, whole-vector assigns and escaped bit names that Yosys writes in mapped Verilog
+- **Issue #43** (closed): Reduce cubic PODEM propagation time on wide gates
+- **Issue #9** (closed): Implement bounded five-valued PODEM and SCOAP-guided search
 - **Issue #1** (closed): CI clean-room licence gate, structural stuck-at fault collapse, and 64-way bit-parallel fault simulator
 - **Issue #8** (closed): Implement 64-pattern bit-parallel stuck-at fault simulation and dropping
 - **Issue #36** (closed): Share Boolean gate evaluation between scan and replay tests
