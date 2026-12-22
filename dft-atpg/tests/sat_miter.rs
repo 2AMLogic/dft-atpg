@@ -16,7 +16,9 @@ use dft_atpg::fault::{
     StuckAtFault,
 };
 use dft_atpg::podem::{Limits, Outcome as PodemOutcome, Podem, Unresolved};
-use dft_atpg::sat::{Limits as Budget, Lit, Miter, Outcome as SatOutcome, ResourceLimit, Solver};
+use dft_atpg::sat::{
+    Limits as Budget, Lit, Miter, Outcome as SatOutcome, ResourceLimit, Solver, Var,
+};
 use dft_atpg::sim::{FaultSimulator, Pattern, Tri};
 
 const O: Tri = Tri::Zero;
@@ -225,12 +227,13 @@ fn replay_detects(netlist: &Netlist, fault: StuckAtFault, pattern: &Pattern) -> 
     simulator.detected(fault)
 }
 
-/// Solves the miter of `fault`, with the combinational inputs fixed to the
-/// bits of `assigned` when it is given.
+/// Solves the miter of `fault`, with every combinational input the formula
+/// mentions fixed to its bit of `assigned` when that is given.
 fn solve(miter: &Miter, assigned: Option<u64>) -> SatOutcome {
     let mut cnf = miter.cnf().clone();
     if let Some(assigned) = assigned {
-        for (index, &var) in miter.input_variables().iter().enumerate() {
+        for (index, var) in miter.input_variables().iter().enumerate() {
+            let Some(var) = *var else { continue };
             let value = (assigned >> index) & 1 == 1;
             let lit = if value {
                 Lit::positive(var)
@@ -258,6 +261,14 @@ fn tight() -> Limits {
     Limits {
         decisions: Some(1),
         backtracks: Some(0),
+    }
+}
+
+/// A SAT budget that lets the solver propagate and decide nothing.
+fn no_decisions() -> Budget {
+    Budget {
+        decisions: Some(0),
+        ..Budget::none()
     }
 }
 
@@ -524,6 +535,35 @@ fn unobserved() -> Netlist {
     build(builder)
 }
 
+/// `y = BUF(a)`, observed, and beside it, when `beside` is set, an observed
+/// `z = NOT(a)` that no fault on `y` can change. The only input is `a`.
+fn buffer(beside: bool) -> Netlist {
+    let mut builder = NetlistBuilder::new();
+    let a = input(&mut builder, "a");
+    let y = gate(&mut builder, "y", GateKind::Buf, &[a]);
+    observe(&mut builder, &[y]);
+    if beside {
+        let z = gate(&mut builder, "z", GateKind::Not, &[a]);
+        observe(&mut builder, &[z]);
+    }
+    build(builder)
+}
+
+/// Two pieces of logic with nothing in common: `y = BUF(b)` at a primary
+/// output, and `d = a q`, captured by the scan cell that drives `q`. The
+/// combinational inputs are `a`, `b` and `q`.
+fn two_cones() -> Netlist {
+    let mut builder = NetlistBuilder::new();
+    let a = input(&mut builder, "a");
+    let b = input(&mut builder, "b");
+    let q = builder.net("q");
+    let y = gate(&mut builder, "y", GateKind::Buf, &[b]);
+    let d = gate(&mut builder, "d", GateKind::And, &[a, q]);
+    observe(&mut builder, &[y]);
+    builder.add_scan_cell(q, d);
+    build(builder)
+}
+
 /// Every authored circuit that fits a truth table.
 fn circuits() -> Vec<(&'static str, Netlist)> {
     vec![
@@ -557,6 +597,11 @@ struct Totals {
 /// Solves the miter of every raw fault of `netlist`, with the inputs free
 /// and then fixed to each binary vector in turn, and checks each answer
 /// against the truth tables.
+///
+/// A formula leaves out the inputs outside the cone of its fault, so only
+/// the others are fixed. The truth tables are of whole vectors, so an answer
+/// that agrees with them for every vector also shows that the inputs left
+/// out change nothing.
 fn check_miter(name: &str, netlist: &Netlist) -> Totals {
     let mut totals = Totals::default();
     let inputs = netlist.combinational_inputs().len();
@@ -564,6 +609,14 @@ fn check_miter(name: &str, netlist: &Netlist) -> Totals {
         let detecting = detecting_vectors(netlist, fault);
         let miter = Miter::new(netlist, fault);
         assert_eq!(miter.input_variables().len(), inputs, "{name}: {fault:?}");
+        // The inputs the formula mentions, one bit each. A pattern read
+        // from a model is 0 on every other input.
+        let mentioned = miter
+            .input_variables()
+            .iter()
+            .enumerate()
+            .filter(|(_, var)| var.is_some())
+            .fold(0, |mask, (index, _)| mask | 1u64 << index);
         match solve(&miter, None) {
             SatOutcome::Sat(model) => {
                 let pattern = miter.pattern(&model);
@@ -593,7 +646,11 @@ fn check_miter(name: &str, netlist: &Netlist) -> Totals {
                 SatOutcome::Sat(model) => {
                     let pattern = miter.pattern(&model);
                     assert!(detects, "{name}: {fault:?}: vector {assigned} is a model");
-                    assert_eq!(vector(netlist, &pattern), assigned, "{name}: {fault:?}");
+                    assert_eq!(
+                        vector(netlist, &pattern),
+                        assigned & mentioned,
+                        "{name}: {fault:?}"
+                    );
                 }
                 SatOutcome::Unsat => assert!(
                     !detects,
@@ -1013,6 +1070,109 @@ fn a_fault_seen_only_at_a_scan_cell_is_found_by_the_miter() {
     assert_eq!(detecting_vectors(&netlist, fault), 0x66);
     let mut atpg = Atpg::new(&netlist).podem_limits(nothing());
     detected(&netlist, &mut atpg, fault);
+}
+
+#[test]
+fn an_output_the_target_cannot_reach_does_not_cost_the_solver_a_decision() {
+    let (alone, beside) = (buffer(false), buffer(true));
+    for (netlist, differing) in [(&alone, vec![true]), (&beside, vec![true, false])] {
+        // y = BUF a stuck at 0 shows with a = 1 alone, and at y alone: the
+        // fault cannot change z = NOT a.
+        let fault = stem(netlist, "y").stuck_at(false);
+        assert_eq!(detecting_vectors(netlist, fault), 1 << 1);
+        let good = truth_tables(netlist, None);
+        let faulty = truth_tables(netlist, Some(fault));
+        let differs: Vec<bool> = good.iter().zip(&faulty).map(|(g, f)| g != f).collect();
+        assert_eq!(differs, differing, "y, then z");
+        // PODEM may assign nothing, so the target goes to the miter, where
+        // the solver may decide nothing. The demand for a difference at y
+        // propagates back to a = 1 whether or not z is observed.
+        assert_eq!(
+            Podem::new(netlist).limits(nothing()).generate(fault),
+            PodemOutcome::Unresolved(Unresolved::DecisionLimit)
+        );
+        let mut atpg = Atpg::new(netlist)
+            .podem_limits(nothing())
+            .sat_limits(no_decisions());
+        assert_eq!(
+            atpg.generate(fault),
+            Outcome::Detected(Pattern::new([I])),
+            "{} observed outputs",
+            differing.len()
+        );
+        assert_eq!(
+            atpg.statistics(),
+            Statistics {
+                sat_fallbacks: 1,
+                sat_detected: 1
+            }
+        );
+        // The constant, a, y in each copy and the difference at y.
+        let miter = Miter::new(netlist, fault);
+        assert_eq!((miter.cnf().num_vars(), miter.cnf().num_clauses()), (5, 9));
+    }
+    // The observed z adds nothing to the formula of a fault on y.
+    assert_eq!(
+        Miter::new(&alone, stem(&alone, "y").stuck_at(false)).cnf(),
+        Miter::new(&beside, stem(&beside, "y").stuck_at(false)).cnf()
+    );
+    for budget in [Limits::none(), nothing(), tight()] {
+        let totals = check_atpg("buffer beside", &beside, budget);
+        assert_eq!(totals.unsat as u64, redundant_faults(&beside), "{budget:?}");
+    }
+    check_miter("buffer beside", &beside);
+}
+
+#[test]
+fn an_input_outside_the_cone_of_the_target_keeps_its_place_in_the_pattern() {
+    let netlist = two_cones();
+    assert_eq!(
+        netlist.combinational_inputs(),
+        [net(&netlist, "a"), net(&netlist, "b"), net(&netlist, "q")]
+    );
+    // y = BUF b stuck at 0 shows whenever b = 1: the vectors 010, 011, 110
+    // and 111 read as q, b, a. d = a q stuck at 0 shows at the scan cell
+    // whenever a = q = 1: 101 and 111. Each formula mentions the inputs of
+    // its own piece alone, and each pattern still holds a, b and q in that
+    // order, with 0 where the formula has no variable. With nothing to
+    // decide about the other piece, propagation alone finds both tests.
+    for (name, vectors, variables, pattern) in [
+        ("y", 0xCC, [None, Some(Var(1)), None], [O, I, O]),
+        ("d", 0xA0, [Some(Var(1)), None, Some(Var(2))], [I, O, I]),
+    ] {
+        let fault = stem(&netlist, name).stuck_at(false);
+        assert_eq!(detecting_vectors(&netlist, fault), vectors, "{name}");
+        assert_eq!(
+            Miter::new(&netlist, fault).input_variables(),
+            variables,
+            "{name}"
+        );
+        assert_eq!(
+            Podem::new(&netlist).limits(nothing()).generate(fault),
+            PodemOutcome::Unresolved(Unresolved::DecisionLimit)
+        );
+        let mut atpg = Atpg::new(&netlist)
+            .podem_limits(nothing())
+            .sat_limits(no_decisions());
+        assert_eq!(
+            atpg.generate(fault),
+            Outcome::Detected(Pattern::new(pattern)),
+            "{name}"
+        );
+        assert!(replay_detects(&netlist, fault, &Pattern::new(pattern)));
+    }
+    // Every fault of the circuit, with the inputs free and then fixed to
+    // each vector: an input the formula leaves out never changes the answer.
+    let totals = check_miter("two cones", &netlist);
+    assert!(totals.sat > 0);
+    for budget in [Limits::none(), nothing(), tight()] {
+        let totals = check_atpg("two cones", &netlist, budget);
+        assert_eq!(
+            totals.unsat as u64,
+            redundant_faults(&netlist),
+            "{budget:?}"
+        );
+    }
 }
 
 #[test]

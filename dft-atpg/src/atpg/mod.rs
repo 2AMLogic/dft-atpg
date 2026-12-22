@@ -18,8 +18,8 @@
 //! using Boolean satisfiability", IEEE Transactions on Computer-Aided
 //! Design 11(1), 1992: the good circuit and the faulty one are constrained
 //! to differ at an output, so a model is a test and an unsatisfiable
-//! formula is a proof that none exists. [`Miter`] encodes it and [`Solver`]
-//! decides it.
+//! formula is a proof that none exists. [`Miter`] encodes it, over the cone
+//! of the target alone, and [`Solver`] decides it.
 //!
 //! # The order of the two methods
 //!
@@ -33,9 +33,10 @@
 //!
 //! - [`Detected`](Outcome::Detected) from PODEM is its confirmed pattern,
 //!   X values included. [`Detected`](Outcome::Detected) from the miter is a
-//!   binary pattern, returned only after a fresh [`FaultSimulator`] holding
-//!   the target alone has simulated it and reported the fault definitely
-//!   detected.
+//!   binary pattern, the model on the inputs in the cone of the target and
+//!   0 on the others, returned only after a fresh [`FaultSimulator`]
+//!   holding the target alone has simulated it and reported the fault
+//!   definitely detected.
 //! - [`Redundant`](Outcome::Redundant) means the miter is unsatisfiable: no
 //!   binary input vector detects the fault. A pattern with X values detects
 //!   a fault only when every binary completion of it does, so no pattern
@@ -96,8 +97,9 @@ use crate::sim::{FaultSimulator, Pattern};
 pub enum Outcome {
     /// A pattern, in the order of [`Netlist::combinational_inputs`], that
     /// definitely detects the fault: the partial assignment PODEM
-    /// confirmed, with X on the inputs it never assigned, or every input
-    /// value of a model of the miter.
+    /// confirmed, with X on the inputs it never assigned, or the binary
+    /// pattern of a model of the miter, with 0 on the inputs outside the
+    /// cone of the fault.
     Detected(Pattern),
     /// No input assignment detects the fault.
     Redundant,
