@@ -1,17 +1,32 @@
 //! The circuits, the truth-table oracle and the PODEM budgets that the
-//! integration tests share.
+//! integration tests and the PODEM unit tests share.
 //!
 //! Provenance: original construction. Every circuit here is wired by hand
-//! from the equation in its doc comment. The expected detectability of a
-//! fault is taken neither from the engine nor from the simulator:
-//! [`truth_tables`] evaluates the good and the faulty circuit on every
-//! binary input vector at once, one bit of a word per vector, and a fault
-//! is detectable exactly when some output word differs. The detecting-vector
-//! masks and the patterns asserted as literals in the tests are worked by
-//! hand in the comments beside them.
+//! from the equation in its doc comment, or drawn by [`random_circuit`] from
+//! its seed. The expected detectability of a fault is taken neither from
+//! the engine nor from the simulator: [`truth_tables`] evaluates the good
+//! and the faulty circuit on every binary input vector at once, one bit of
+//! a word per vector, and a fault is detectable exactly when some output
+//! word differs. The detecting-vector masks and the patterns asserted as
+//! literals in the tests are worked by hand in the comments beside them.
+//! [`replay_detects`] does run the simulator, but only to replay a pattern
+//! a generator returned. Whether the fault has a test at all is still read
+//! off the truth tables.
+//!
+//! Each integration test that needs this module declares it with `mod
+//! common;`. The PODEM unit tests stay inside the crate, where the search
+//! audits its own state, and read this same file through a `#[path]`
+//! attribute in `src/podem/tests.rs`. The `dft_atpg::` paths below resolve
+//! there through the `extern crate self as dft_atpg;` of the unit-test
+//! build in `src/lib.rs`.
+
+// Every test binary compiles this module for itself and uses only part of
+// it, so what one of them leaves unused is not dead.
+#![allow(dead_code)]
 
 use dft_atpg::fault::{Arity, FaultSite, GateKind, NetId, Netlist, NetlistBuilder, StuckAtFault};
 use dft_atpg::podem::Limits;
+use dft_atpg::sim::{FaultSimulator, Pattern, Tri};
 
 pub fn input(builder: &mut NetlistBuilder, name: &str) -> NetId {
     let net = builder.net(name);
@@ -130,6 +145,31 @@ pub fn detecting_vectors(netlist: &Netlist, fault: StuckAtFault) -> u64 {
         .zip(&faulty)
         .fold(0, |any, (g, f)| any | (g ^ f));
     differing & vectors(netlist)
+}
+
+/// The binary input vectors that agree with every definite value of
+/// `pattern`.
+pub fn completions(netlist: &Netlist, pattern: &Pattern) -> u64 {
+    pattern
+        .values()
+        .iter()
+        .enumerate()
+        .fold(vectors(netlist), |agreeing, (index, value)| match value {
+            Tri::One => agreeing & input_word(index),
+            Tri::Zero => agreeing & !input_word(index),
+            Tri::Unknown => agreeing,
+        })
+}
+
+/// Replays `pattern` the way the acceptance test of a returned assignment
+/// is stated: alone, X values intact, in a fresh simulator that holds the
+/// target alone.
+pub fn replay_detects(netlist: &Netlist, fault: StuckAtFault, pattern: &Pattern) -> bool {
+    let mut simulator = FaultSimulator::with_faults(netlist, [fault]);
+    simulator
+        .simulate(std::slice::from_ref(pattern))
+        .unwrap_or_else(|error| panic!("{fault:?}: {error}"));
+    simulator.detected(fault)
 }
 
 /// A ripple-carry adder of `bits` bits: the sum bits and the carry out of
@@ -383,6 +423,68 @@ pub fn unobserved() -> Netlist {
     let a = input(&mut builder, "a");
     let b = input(&mut builder, "b");
     gate(&mut builder, "y", GateKind::And, &[a, b]);
+    build(builder)
+}
+
+/// splitmix64: Guy L. Steele Jr., Doug Lea and Christine H. Flood, "Fast
+/// splittable pseudorandom number generators", OOPSLA 2014. The mixing
+/// step and its constants are public domain.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) % n as u64) as usize
+    }
+}
+
+/// A random circuit of at most six combinational inputs: two to four
+/// primary inputs, up to two scan cells, and gates that read nets driven
+/// before them, sometimes the same net twice. Each constant is drawn once
+/// for every three draws of each other kind. Every net nothing else reads
+/// is observed, so what has no test is masked by reconvergence, by a
+/// constant or by a tied input.
+pub fn random_circuit(seed: u64) -> Netlist {
+    let mut rng = Rng(seed);
+    let mut builder = NetlistBuilder::new();
+    let mut driven: Vec<NetId> = (0..2 + rng.below(3))
+        .map(|index| input(&mut builder, &format!("i{index}")))
+        .collect();
+    let cells: Vec<NetId> = (0..rng.below(3))
+        .map(|index| builder.net(&format!("q{index}")))
+        .collect();
+    driven.extend(&cells);
+    let mut read = Vec::new();
+    for index in 0..8 + rng.below(12) {
+        let kind = match rng.below(29) {
+            0 => GateKind::Tie0,
+            1 => GateKind::Tie1,
+            other => GateKind::ALL[other % 9],
+        };
+        let arity = match kind.arity() {
+            Arity::Exactly(count) => count,
+            Arity::AtLeast(count) => count + rng.below(2),
+        };
+        let inputs: Vec<NetId> = (0..arity)
+            .map(|_| driven[rng.below(driven.len())])
+            .collect();
+        read.extend(&inputs);
+        driven.push(gate(&mut builder, &format!("g{index}"), kind, &inputs));
+    }
+    for &q in &cells {
+        let d = driven[rng.below(driven.len())];
+        read.push(d);
+        builder.add_scan_cell(q, d);
+    }
+    let unread: Vec<NetId> = driven
+        .iter()
+        .copied()
+        .filter(|net| !read.contains(net))
+        .collect();
+    observe(&mut builder, &unread);
     build(builder)
 }
 

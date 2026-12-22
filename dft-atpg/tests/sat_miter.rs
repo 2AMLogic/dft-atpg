@@ -12,14 +12,13 @@
 
 use dft_atpg::atpg::{Aborted, Atpg, Outcome, Statistics};
 use dft_atpg::fault::{
-    Arity, Driver, FaultSite, GateId, GateKind, NetId, Netlist, NetlistBuilder, PinId, Sink,
-    StuckAtFault,
+    Driver, FaultSite, GateId, GateKind, NetId, Netlist, NetlistBuilder, PinId, Sink, StuckAtFault,
 };
 use dft_atpg::podem::{Limits, Outcome as PodemOutcome, Podem, Unresolved};
 use dft_atpg::sat::{
     Limits as Budget, Lit, Miter, Outcome as SatOutcome, ResourceLimit, Solver, Var,
 };
-use dft_atpg::sim::{FaultSimulator, Pattern, Tri};
+use dft_atpg::sim::{Pattern, Tri};
 
 const O: Tri = Tri::Zero;
 const I: Tri = Tri::One;
@@ -73,20 +72,6 @@ fn redundant_faults(netlist: &Netlist) -> u64 {
         .count() as u64
 }
 
-/// The binary input vectors that agree with every definite value of
-/// `pattern`.
-fn completions(netlist: &Netlist, pattern: &Pattern) -> u64 {
-    pattern
-        .values()
-        .iter()
-        .enumerate()
-        .fold(vectors(netlist), |agreeing, (index, value)| match value {
-            Tri::One => agreeing & input_word(index),
-            Tri::Zero => agreeing & !input_word(index),
-            Tri::Unknown => agreeing,
-        })
-}
-
 /// The number of the binary input vector `pattern` holds.
 fn vector(netlist: &Netlist, pattern: &Pattern) -> u64 {
     assert_eq!(pattern.values().len(), netlist.combinational_inputs().len());
@@ -99,16 +84,6 @@ fn vector(netlist: &Netlist, pattern: &Pattern) -> u64 {
             Tri::Zero => vector,
             Tri::Unknown => panic!("{pattern:?} is not a binary pattern"),
         })
-}
-
-/// Replays `pattern` alone in a fresh simulator that holds the target
-/// alone.
-fn replay_detects(netlist: &Netlist, fault: StuckAtFault, pattern: &Pattern) -> bool {
-    let mut simulator = FaultSimulator::with_faults(netlist, [fault]);
-    simulator
-        .simulate(std::slice::from_ref(pattern))
-        .unwrap_or_else(|error| panic!("{fault:?}: {error}"));
-    simulator.detected(fault)
 }
 
 /// Solves the miter of `fault`, with every combinational input the formula
@@ -833,68 +808,6 @@ fn outcomes_do_not_depend_on_what_ran_before() {
         reversed.reverse();
         assert_eq!(first, reversed);
     }
-}
-
-/// splitmix64: Guy L. Steele Jr., Doug Lea and Christine H. Flood, "Fast
-/// splittable pseudorandom number generators", OOPSLA 2014. The mixing
-/// step and its constants are public domain.
-struct Rng(u64);
-
-impl Rng {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        ((z ^ (z >> 31)) % n as u64) as usize
-    }
-}
-
-/// A random circuit of at most six combinational inputs: two to four
-/// primary inputs, up to two scan cells, and gates that read nets driven
-/// before them, sometimes the same net twice. A constant is drawn once for
-/// every three draws of each other kind. Every net nothing else reads is
-/// observed, so what has no test is masked by reconvergence, by a constant
-/// or by a tied input.
-fn random_circuit(seed: u64) -> Netlist {
-    let mut rng = Rng(seed);
-    let mut builder = NetlistBuilder::new();
-    let mut driven: Vec<NetId> = (0..2 + rng.below(3))
-        .map(|index| input(&mut builder, &format!("i{index}")))
-        .collect();
-    let cells: Vec<NetId> = (0..rng.below(3))
-        .map(|index| builder.net(&format!("q{index}")))
-        .collect();
-    driven.extend(&cells);
-    let mut read = Vec::new();
-    for index in 0..8 + rng.below(12) {
-        let kind = match rng.below(29) {
-            0 => GateKind::Tie0,
-            1 => GateKind::Tie1,
-            other => GateKind::ALL[other % 9],
-        };
-        let arity = match kind.arity() {
-            Arity::Exactly(count) => count,
-            Arity::AtLeast(count) => count + rng.below(2),
-        };
-        let inputs: Vec<NetId> = (0..arity)
-            .map(|_| driven[rng.below(driven.len())])
-            .collect();
-        read.extend(&inputs);
-        driven.push(gate(&mut builder, &format!("g{index}"), kind, &inputs));
-    }
-    for &q in &cells {
-        let d = driven[rng.below(driven.len())];
-        read.push(d);
-        builder.add_scan_cell(q, d);
-    }
-    let unread: Vec<NetId> = driven
-        .iter()
-        .copied()
-        .filter(|net| !read.contains(net))
-        .collect();
-    observe(&mut builder, &unread);
-    build(builder)
 }
 
 #[test]
