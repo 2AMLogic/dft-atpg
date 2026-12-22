@@ -128,7 +128,7 @@ fn disjunction(inputs: &[Logic]) -> (u64, u64) {
 /// # Panics
 ///
 /// Panics if `inputs` does not have the number of entries `kind` takes.
-pub(super) fn evaluate(kind: GateKind, inputs: &[Logic], lanes: u64) -> Logic {
+pub(crate) fn evaluate(kind: GateKind, inputs: &[Logic], lanes: u64) -> Logic {
     let parity = |complement: bool| {
         let known = inputs
             .iter()

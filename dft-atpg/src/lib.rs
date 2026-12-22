@@ -3,6 +3,7 @@
 
 pub mod export;
 pub mod fault;
+pub mod podem;
 pub mod sat;
 pub mod scan;
 pub mod sim;
