@@ -21,7 +21,8 @@
 //! with 256 bytes per name and 262,144 declared scalar net bits per module.
 //!
 //! Use `CELL instance (.pin(signal), ...);` with each pin exactly once, in
-//! any order. A signal is a declared scalar or a single bit such as `bus[3]`.
+//! any order. The cell type must differ from the enclosing module name.
+//! A signal is a declared scalar or a single bit such as `bus[3]`.
 //! Inputs also accept `1'b0` and `1'b1`, each backed by one shared tie gate
 //! whose net is named after the literal. A scalar `assign lhs = rhs;` adds a
 //! BUF, including when its input is a literal. Operators, whole vectors,
@@ -145,7 +146,7 @@ pub fn parse_verilog(source: &str) -> Result<Netlist, VerilogError> {
 impl<'a> Parser<'a> {
     fn module(mut self) -> Result<Netlist, VerilogError> {
         self.tokens.expect("module")?;
-        self.tokens.name()?;
+        let module_name = self.tokens.name()?;
         self.tokens.expect("(")?;
         let mut ports = Vec::new();
         let mut header = HashSet::new();
@@ -168,7 +169,7 @@ impl<'a> Parser<'a> {
                 "input" | "output" | "wire" => self.declaration(&header)?,
                 "assign" => self.assignment()?,
                 "" => return Err(self.tokens.error("expected endmodule")),
-                _ => self.instance()?,
+                _ => self.instance(module_name)?,
             }
         }
         if !self.tokens.current.is_empty() {
@@ -330,10 +331,16 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn instance(&mut self) -> Result<(), VerilogError> {
-        let cell_name = self.tokens.name()?;
+    fn instance(&mut self, module_name: &str) -> Result<(), VerilogError> {
+        let cell_name = self.tokens.peek_name()?;
+        if cell_name == module_name {
+            return Err(self
+                .tokens
+                .error(format!("module `{module_name}` cannot instantiate itself")));
+        }
         let cell = Cell::named(cell_name)
             .ok_or_else(|| self.tokens.error(format!("unsupported cell `{cell_name}`")))?;
+        self.tokens.advance()?;
         let name = self.tokens.name()?;
         if self.nets.contains_key(name) || !self.instances.insert(name) {
             return Err(self

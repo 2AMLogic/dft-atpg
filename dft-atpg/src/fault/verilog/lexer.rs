@@ -78,6 +78,12 @@ impl<'a> Tokens<'a> {
     }
 
     pub fn name(&mut self) -> Result<&'a str, VerilogError> {
+        let name = self.peek_name()?;
+        self.advance()?;
+        Ok(name)
+    }
+
+    pub fn peek_name(&self) -> Result<&'a str, VerilogError> {
         let name = if let Some(escaped) = self.current.strip_prefix('\\') {
             if escaped.is_empty()
                 || !escaped
@@ -96,7 +102,6 @@ impl<'a> Tokens<'a> {
         if name.len() > 256 {
             return Err(self.error("identifier exceeds 256 bytes"));
         }
-        self.advance()?;
         Ok(name)
     }
 

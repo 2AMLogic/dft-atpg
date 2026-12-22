@@ -135,6 +135,38 @@ fn every_cell_spelling_maps_to_its_named_pins() {
 }
 
 #[test]
+fn cell_types_are_resolved_against_the_enclosing_module_name() {
+    // Provenance: original construction. Vary only the enclosing module and
+    // the type of its single instance in an otherwise valid one-gate circuit.
+    let circuit = |module: &str, cell: &str| {
+        format!("module {module} (a,y); input a; output y;\n  {cell} u (.A(a), .Y(y));\nendmodule")
+    };
+    for (module, cell) in [("BUF", "BUF"), (r"\BUF", "BUF"), ("BUF", r"\BUF")] {
+        let error = parse_verilog(&circuit(module, cell)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "2:3: module `BUF` cannot instantiate itself"
+        );
+    }
+    for (module, cell, kind) in [
+        ("BUF", "NOT", GateKind::Not),
+        ("Buf", "BUF", GateKind::Buf),
+        ("BUF", r"\$_BUF_", GateKind::Buf),
+    ] {
+        let graph = parse_verilog(&circuit(module, cell)).unwrap();
+        assert_eq!(graph.gate(graph.gates().next().unwrap()).kind(), kind);
+    }
+}
+
+#[test]
+fn unsupported_cell_points_to_the_type_name() {
+    // Provenance: original construction. Put the unsupported type and
+    // instance name on different lines to distinguish their locations.
+    let error = parse_verilog("module m();\n  UNKNOWN\n    u();\nendmodule").unwrap_err();
+    assert_eq!(error.to_string(), "2:3: unsupported cell `UNKNOWN`");
+}
+
+#[test]
 fn assignments_and_literal_pins_share_constant_drivers() {
     // Provenance: original construction. Reuse the high literal twice and
     // route the low literal through a buffer to a bit of the output bus.
