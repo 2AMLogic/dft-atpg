@@ -12,7 +12,7 @@
 
 use std::fmt;
 
-use crate::fault::Driver;
+use crate::fault::{Driver, ScanCellId};
 
 use super::design::{is_identifier, is_keyword};
 use super::{Design, Reset, SCAN_EN, SCAN_IN, SCAN_OUT};
@@ -236,9 +236,34 @@ fn undeclarable(name: &str, what: &'static str) -> Option<Diagnostic> {
     }
 }
 
+/// Checks `design` for stitching `chains` chains and returns its
+/// flip-flops in the order they are stitched in: by name, then by
+/// scan-cell identity.
+///
+/// Returns every problem found instead, as
+/// [`Design::drc`](super::Design::drc) documents, at most
+/// [`MAX_REPORTED_DIAGNOSTICS`] of them kept.
+pub(super) fn validate(design: &Design, chains: usize) -> Result<Vec<ScanCellId>, Diagnostics> {
+    let mut order: Vec<ScanCellId> = design.netlist().scan_cells().collect();
+    order.sort_unstable_by(|&a, &b| {
+        design
+            .flip_flop(a)
+            .name()
+            .cmp(design.flip_flop(b).name())
+            .then(Ord::cmp(&a, &b))
+    });
+    let found = check(design, chains, &order);
+    if found.is_empty() {
+        Ok(order)
+    } else {
+        Err(found)
+    }
+}
+
 /// Checks `design` for stitching `chains` chains, in the order
-/// [`Design::drc`](super::Design::drc) documents.
-pub(super) fn check(design: &Design, chains: usize) -> Diagnostics {
+/// [`Design::drc`](super::Design::drc) documents, among the flip-flops in
+/// `order`.
+fn check(design: &Design, chains: usize, order: &[ScanCellId]) -> Diagnostics {
     let netlist = design.netlist();
     let mut found = Diagnostics::default();
 
@@ -249,15 +274,7 @@ pub(super) fn check(design: &Design, chains: usize) -> Diagnostics {
             found.push(problem);
         }
     }
-    let mut order: Vec<_> = netlist.scan_cells().collect();
-    order.sort_unstable_by(|&a, &b| {
-        design
-            .flip_flop(a)
-            .name()
-            .cmp(design.flip_flop(b).name())
-            .then(Ord::cmp(&a, &b))
-    });
-    for &cell in &order {
+    for &cell in order {
         let name = design.flip_flop(cell).name();
         if !is_identifier(name) {
             found.push(Diagnostic::NotAnIdentifier {
@@ -286,7 +303,7 @@ pub(super) fn check(design: &Design, chains: usize) -> Diagnostics {
         return finish(design, chains, found);
     };
     let expected = design.flip_flop(first).clock().net;
-    for &cell in &order {
+    for &cell in order {
         let flip_flop = design.flip_flop(cell);
         let clock = flip_flop.clock();
         if clock.edge == super::ClockEdge::Falling {
@@ -323,7 +340,7 @@ pub(super) fn check(design: &Design, chains: usize) -> Diagnostics {
             });
         }
     }
-    for &cell in &order {
+    for &cell in order {
         let flip_flop = design.flip_flop(cell);
         if let Reset::Asynchronous { net, value } = flip_flop.reset() {
             found.push(Diagnostic::AsynchronousControl {

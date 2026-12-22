@@ -281,6 +281,33 @@ fn uneven() -> Design {
     build(builder)
 }
 
+/// The `uneven` circuit with its flip-flops declared as `r2`, `c1`, `r1`,
+/// `c0`, `r0` and its gates after them, so that the declaration order is
+/// not the name order.
+///
+/// Provenance: original construction. The equations are those of `uneven`;
+/// only the declaration order differs.
+fn uneven_backwards() -> Design {
+    let mut builder = DesignBuilder::new("uneven");
+    let [clk, rst, en, input] = inputs(&mut builder, ["clk", "rst", "en", "in"]);
+    let [c0, c1, r0, r1, r2] = nets(&mut builder, ["c0", "c1", "r0", "r1", "r2"]);
+    let [d0, d1, sum] = nets(&mut builder, ["d0", "d1", "sum"]);
+    let reset = Reset::Synchronous {
+        net: rst,
+        value: false,
+    };
+    builder.add_flip_flop("r2", r1, r2, Clock::rising(clk), Reset::None);
+    builder.add_flip_flop("c1", d1, c1, Clock::rising(clk), reset);
+    builder.add_flip_flop("r1", r0, r1, Clock::rising(clk), Reset::None);
+    builder.add_flip_flop("c0", d0, c0, Clock::rising(clk), reset);
+    builder.add_flip_flop("r0", input, r0, Clock::rising(clk), Reset::None);
+    builder.add_gate(GateKind::Xor, sum, &[c0, c1, r2]);
+    builder.add_primary_output(sum);
+    builder.add_gate(GateKind::Xor, d1, &[c1, c0]);
+    builder.add_gate(GateKind::Xor, d0, &[c0, en]);
+    build(builder)
+}
+
 /// A design whose one flip-flop `f` holds its own complement, `f' = ~f`,
 /// with the clock and reset that `controls` picks on the builder, whose
 /// primary inputs are `clk` and `rst`.
@@ -1054,30 +1081,100 @@ fn a_design_that_fails_the_check_yields_no_artifacts() {
 
 #[test]
 fn the_chain_map_is_the_same_whatever_the_declaration_order() {
-    let mut builder = DesignBuilder::new("uneven");
-    let [clk, rst, en, input] = inputs(&mut builder, ["clk", "rst", "en", "in"]);
-    let [c0, c1, r0, r1, r2] = nets(&mut builder, ["c0", "c1", "r0", "r1", "r2"]);
-    let [d0, d1, sum] = nets(&mut builder, ["d0", "d1", "sum"]);
-    let reset = Reset::Synchronous {
-        net: rst,
-        value: false,
-    };
-    builder.add_flip_flop("r2", r1, r2, Clock::rising(clk), Reset::None);
-    builder.add_flip_flop("c1", d1, c1, Clock::rising(clk), reset);
-    builder.add_flip_flop("r1", r0, r1, Clock::rising(clk), Reset::None);
-    builder.add_flip_flop("c0", d0, c0, Clock::rising(clk), reset);
-    builder.add_flip_flop("r0", input, r0, Clock::rising(clk), Reset::None);
-    builder.add_gate(GateKind::Xor, sum, &[c0, c1, r2]);
-    builder.add_primary_output(sum);
-    builder.add_gate(GateKind::Xor, d1, &[c1, c0]);
-    builder.add_gate(GateKind::Xor, d0, &[c0, en]);
-    let backwards = build(builder);
-
-    let (a, b) = (stitch(&uneven(), 2), stitch(&backwards, 2));
+    let (a, b) = (stitch(&uneven(), 2), stitch(&uneven_backwards(), 2));
     assert_eq!(a.chain_map(), b.chain_map());
     assert_eq!(a.chain_map_json(), b.chain_map_json());
     assert_eq!(a.chain_map_json(), stitch(&uneven(), 2).chain_map_json());
     assert_ne!(a.verilog(), b.verilog());
+}
+
+#[test]
+fn both_entry_points_report_the_same_problems() {
+    let invalid = [
+        (
+            "a falling clock edge",
+            toggle(|_, clk, _, _| {
+                (
+                    Clock {
+                        net: clk,
+                        edge: ClockEdge::Falling,
+                    },
+                    Reset::None,
+                )
+            }),
+            1,
+        ),
+        (
+            "an asynchronous control",
+            toggle(|_, clk, rst, _| {
+                (
+                    Clock::rising(clk),
+                    Reset::Asynchronous {
+                        net: rst,
+                        value: true,
+                    },
+                )
+            }),
+            1,
+        ),
+        (
+            "a flip-flop name used twice",
+            toggle(|builder, clk, _, f| {
+                let [g, d2] = nets(builder, ["g", "d2"]);
+                builder.add_gate(GateKind::Not, d2, &[f]);
+                builder.add_flip_flop("f", d2, g, Clock::rising(clk), Reset::None);
+                (Clock::rising(clk), Reset::None)
+            }),
+            1,
+        ),
+        (
+            "a net named after a keyword",
+            named_toggle("toggle", "f", "wire"),
+            1,
+        ),
+        (
+            "a module that is not an identifier",
+            named_toggle("1bad", "f", "extra"),
+            1,
+        ),
+        ("no flip-flop", build(DesignBuilder::new("empty")), 1),
+        ("no chain", johnson(), 0),
+        ("too many chains", johnson(), 4),
+    ];
+    for (what, design, chains) in invalid {
+        let Err(found) = design.drc(chains) else {
+            panic!("{what} passed the check");
+        };
+        assert!(!found.is_empty(), "{what}");
+        assert_eq!(design.stitch(chains), Err(found), "{what}");
+    }
+}
+
+#[test]
+fn insertion_follows_the_validated_order() {
+    let design = uneven_backwards();
+    let declared: Vec<&str> = design
+        .netlist()
+        .scan_cells()
+        .map(|cell| design.flip_flop(cell).name())
+        .collect();
+    assert_eq!(declared, ["r2", "c1", "r1", "c0", "r0"]);
+    for chains in 1..=5 {
+        let order = drc::validate(&design, chains).expect("the design is stitchable");
+        assert_eq!(
+            names(&design, &order),
+            ["c0", "c1", "r0", "r1", "r2"],
+            "{chains} chains"
+        );
+        let stitched = stitch(&design, chains);
+        assert_eq!(stitched.chain_map().num_chains(), chains);
+        let stitched_order: Vec<&str> = chain_names(&stitched).into_iter().flatten().collect();
+        assert_eq!(
+            stitched_order,
+            ["c0", "c1", "r0", "r1", "r2"],
+            "{chains} chains"
+        );
+    }
 }
 
 #[test]
