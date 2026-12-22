@@ -2,8 +2,10 @@
 
 Clean-room MIT Rust scan-chain DRC/insertion, 64-way bit-parallel fault simulator, and PODEM/CDCL-SAT stuck-at and transition-delay ATPG engine.
 
-**Status: seed skeleton only.** This repository holds the plan, the clean-room
-MIT licence boundary, and the Cargo workspace skeleton.
+**Status: core components in development.** Main includes a levelized
+primitive gate graph, a CDCL SAT solver, scan DRC and balanced full-scan
+chain insertion, and a CI check for the clean-room licence boundary. See
+[ROADMAP.md](ROADMAP.md) for the remaining milestones.
 
 ## Why build this
 
