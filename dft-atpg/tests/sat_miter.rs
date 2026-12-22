@@ -130,24 +130,6 @@ fn solve(miter: &Miter, assigned: Option<u64>) -> SatOutcome {
     Solver::new(cnf).solve()
 }
 
-/// A PODEM budget that lets the search assign nothing, so every target
-/// that needs an input goes to the miter.
-fn nothing() -> Limits {
-    Limits {
-        decisions: Some(0),
-        backtracks: Some(0),
-    }
-}
-
-/// A PODEM budget that stops a search before it reverses its first
-/// decision.
-fn tight() -> Limits {
-    Limits {
-        decisions: Some(1),
-        backtracks: Some(0),
-    }
-}
-
 /// A SAT budget that lets the solver propagate and decide nothing.
 fn no_decisions() -> Budget {
     Budget {

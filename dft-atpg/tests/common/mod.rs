@@ -1,4 +1,5 @@
-//! The circuits and the truth-table oracle the integration tests share.
+//! The circuits, the truth-table oracle and the PODEM budgets that the
+//! integration tests share.
 //!
 //! Provenance: original construction. Every circuit here is wired by hand
 //! from the equation in its doc comment. The expected detectability of a
@@ -10,6 +11,7 @@
 //! hand in the comments beside them.
 
 use dft_atpg::fault::{Arity, FaultSite, GateKind, NetId, Netlist, NetlistBuilder, StuckAtFault};
+use dft_atpg::podem::Limits;
 
 pub fn input(builder: &mut NetlistBuilder, name: &str) -> NetId {
     let net = builder.net(name);
@@ -401,4 +403,22 @@ pub fn circuits() -> Vec<(&'static str, Netlist)> {
         ("scan counter", scan_counter()),
         ("unobserved", unobserved()),
     ]
+}
+
+/// A PODEM budget that lets the search assign nothing, so every target
+/// that needs an input goes to the miter.
+pub fn nothing() -> Limits {
+    Limits {
+        decisions: Some(0),
+        backtracks: Some(0),
+    }
+}
+
+/// A PODEM budget that stops a search before it reverses its first
+/// decision.
+pub fn tight() -> Limits {
+    Limits {
+        decisions: Some(1),
+        backtracks: Some(0),
+    }
 }
