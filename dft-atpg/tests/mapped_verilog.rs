@@ -233,11 +233,14 @@ fn invalid_syntax_and_connections_are_rejected() {
         ("AND u (.Y(y), .A(a[0]));", "missing pin `B`"),
         ("BUF u (.A(a[0]), .A(a[1]), .Y(y));", "repeated pin `A`"),
         ("BUF u (.A(a[2]), .Y(y));", "bit 2 outside"),
-        ("assign y = a;", "requires a bit select"),
+        (
+            "assign y = a;",
+            "width mismatch: 1-bit left-hand side, 2-bit right-hand side",
+        ),
         ("assign y = z;", "undeclared net `z`"),
         ("assign y[0] = a[1];", "bit select on scalar"),
         ("assign y = a[1] & a[0];", "expected `;`"),
-        ("assign y = 1'bx;", "expected an identifier"),
+        ("assign y = 1'bx;", "constant has an `x` digit"),
         ("assign 1'b0 = a[1];", "expected an identifier"),
         ("BUF u (a[0],y);", "expected `.`"),
         ("always @* y = a[0];", "expected an identifier"),
@@ -309,11 +312,6 @@ fn port_declarations_names_and_expansion_limits_are_checked() {
 #[test]
 fn graph_validation_preserves_connectivity_errors() {
     use dft_atpg::fault::{NetlistError, VerilogError};
-    let error = parse_verilog("module m(y); output y; TIE1 p(.Y(y)); TIE0 q(.Y(y)); endmodule")
-        .unwrap_err();
-    assert!(
-        matches!(error, VerilogError::Netlist(NetlistError::MultipleDrivers { net, .. }) if net == "y")
-    );
     let error = parse_verilog("module m(y); output y; endmodule").unwrap_err();
     assert!(
         matches!(error, VerilogError::Netlist(NetlistError::UndrivenNet { net, .. }) if net == "y")
@@ -323,4 +321,576 @@ fn graph_validation_preserves_connectivity_errors() {
         error,
         VerilogError::Netlist(NetlistError::CombinationalCycle { .. })
     ));
+}
+
+#[test]
+fn one_bit_constants_in_every_base_share_one_tie_per_value() {
+    // Provenance: original construction. Each bit of `y` is assigned one
+    // spelling of a one-bit constant: one for the upper four bits and zero
+    // for the lower four, in binary, octal, decimal and hexadecimal, with
+    // the base letter in either case. The reference wires every bit to the
+    // single driver of its value.
+    let parsed = parse_verilog(
+        r"
+        module bases(y);
+        output [7:0] y;
+        assign y[7] = 1'b1; assign y[6] = 1'o1; assign y[5] = 1'd1; assign y[4] = 1'h1;
+        assign y[3] = 1'B0; assign y[2] = 1'O0; assign y[1] = 1'D0; assign y[0] = 1'H0;
+        endmodule",
+    )
+    .unwrap();
+    let mut graph = NetlistBuilder::new();
+    let [low, high] = ["1'b0", "1'b1"].map(|n| graph.net(n));
+    graph.add_gate(GateKind::Tie0, low, &[]);
+    graph.add_gate(GateKind::Tie1, high, &[]);
+    for index in (0..8).rev() {
+        let bit = graph.net(&format!("y[{index}]"));
+        graph.add_primary_output(bit);
+        graph.add_gate(GateKind::Buf, bit, &[if index >= 4 { high } else { low }]);
+    }
+    compare_named_graphs(parsed, graph.build().unwrap());
+}
+
+#[test]
+fn sized_vector_constants_drive_one_buffer_per_bit() {
+    // Provenance: original construction. Each output takes one constant.
+    // The expected bits are the value written out by hand in binary, most
+    // significant first, which is the order each range is declared in:
+    // hexadecimal a is 1010 and C3 is 1100 0011, decimal 37 is 100101,
+    // octal 147 is 001 100 111, and decimal 5 in 32 bits is 29 zeros and
+    // then 101.
+    let parsed = parse_verilog(
+        r"
+        module wide(c, h, d, o, pad);
+        output [3:0] c; output [8:1] h; output [0:5] d; output [8:0] o; output [31:0] pad;
+        assign c = 4'ha;
+        assign h = 8'HC3;
+        assign d = 6'd37;
+        assign o = 9'o1_4_7;
+        assign pad = 32'd5;
+        endmodule",
+    )
+    .unwrap();
+    let mut graph = NetlistBuilder::new();
+    let [low, high] = ["1'b0", "1'b1"].map(|n| graph.net(n));
+    graph.add_gate(GateKind::Tie0, low, &[]);
+    graph.add_gate(GateKind::Tie1, high, &[]);
+    let pad = format!("{}101", "0".repeat(29));
+    let buses: [(&str, Vec<u32>, &str); 5] = [
+        ("c", (0..4).rev().collect(), "1010"),
+        ("h", (1..9).rev().collect(), "11000011"),
+        ("d", (0..6).collect(), "100101"),
+        ("o", (0..9).rev().collect(), "001100111"),
+        ("pad", (0..32).rev().collect(), &pad),
+    ];
+    for (bus, indices, bits) in buses {
+        assert_eq!(indices.len(), bits.len());
+        for (index, bit) in indices.into_iter().zip(bits.chars()) {
+            let net = graph.net(&format!("{bus}[{index}]"));
+            graph.add_primary_output(net);
+            graph.add_gate(GateKind::Buf, net, &[if bit == '1' { high } else { low }]);
+        }
+    }
+    compare_named_graphs(parsed, graph.build().unwrap());
+}
+
+#[test]
+fn vectors_part_selects_and_concatenations_map_bit_for_bit() {
+    // Provenance: original construction. `a` descends and `u` ascends. Each
+    // assignment pairs the two sides left to right, so the wiring below is
+    // read off the source one position at a time: `q = a` joins the left
+    // ends `q[0]` and `a[3]`, and `r[2:1] = u[1:2]` joins `r[2]` to `u[1]`.
+    let parsed = parse_verilog(
+        r"
+        module route(a, u, p, q, r, s, t);
+        input [3:0] a;
+        input [0:3] u;
+        output [3:0] p;
+        output [0:3] q;
+        output [3:0] r;
+        output [0:3] s;
+        output [5:0] t;
+        assign p = a;
+        assign q = a;
+        assign r[2:1] = u[1:2];
+        assign {r[3], r[0]} = {u[3], u[0]};
+        assign s[0:1] = a[1:0];
+        assign {s[3], s[2:2]} = a[3:2];
+        assign t = {a[2], 1'h0, u[2:3], a[2], 1'h1};
+        endmodule",
+    )
+    .unwrap();
+    let wiring = [
+        ("p[3]", "a[3]"),
+        ("p[2]", "a[2]"),
+        ("p[1]", "a[1]"),
+        ("p[0]", "a[0]"),
+        ("q[0]", "a[3]"),
+        ("q[1]", "a[2]"),
+        ("q[2]", "a[1]"),
+        ("q[3]", "a[0]"),
+        ("r[2]", "u[1]"),
+        ("r[1]", "u[2]"),
+        ("r[3]", "u[3]"),
+        ("r[0]", "u[0]"),
+        ("s[0]", "a[1]"),
+        ("s[1]", "a[0]"),
+        ("s[3]", "a[3]"),
+        ("s[2]", "a[2]"),
+        ("t[5]", "a[2]"),
+        ("t[4]", "1'b0"),
+        ("t[3]", "u[2]"),
+        ("t[2]", "u[3]"),
+        ("t[1]", "a[2]"),
+        ("t[0]", "1'b1"),
+    ];
+    // One buffer per bit, in the order the left-hand sides are written.
+    let buffers: Vec<_> = parsed
+        .gates()
+        .map(|id| parsed.gate(id))
+        .filter(|gate| gate.kind() == GateKind::Buf)
+        .map(|gate| parsed.net_name(gate.output()))
+        .collect();
+    assert_eq!(buffers, wiring.map(|(output, _)| output));
+
+    let mut graph = NetlistBuilder::new();
+    for input in [
+        "a[3]", "a[2]", "a[1]", "a[0]", "u[0]", "u[1]", "u[2]", "u[3]",
+    ] {
+        let net = graph.net(input);
+        graph.add_primary_input(net);
+    }
+    for (bus, indices) in [
+        ("p", [3, 2, 1, 0].as_slice()),
+        ("q", &[0, 1, 2, 3]),
+        ("r", &[3, 2, 1, 0]),
+        ("s", &[0, 1, 2, 3]),
+        ("t", &[5, 4, 3, 2, 1, 0]),
+    ] {
+        for index in indices {
+            let net = graph.net(&format!("{bus}[{index}]"));
+            graph.add_primary_output(net);
+        }
+    }
+    let [low, high] = ["1'b0", "1'b1"].map(|n| graph.net(n));
+    graph.add_gate(GateKind::Tie0, low, &[]);
+    graph.add_gate(GateKind::Tie1, high, &[]);
+    for (output, input) in wiring {
+        let (output, input) = (graph.net(output), graph.net(input));
+        graph.add_gate(GateKind::Buf, output, &[input]);
+    }
+    compare_named_graphs(parsed, graph.build().unwrap());
+}
+
+#[test]
+fn escaped_bit_names_are_scalar_nets_under_their_own_names() {
+    // Provenance: original construction. Every port bit is its own escaped
+    // scalar, written in the header in an order no vector would expand to.
+    // `\plain ` and `plain` spell one net (IEEE 1364-2005 3.7.1). One XOR
+    // and a two-bit assignment from a net and a constant are wired by hand.
+    let parsed = parse_verilog(
+        r"
+        module split(\a[0] , \a[1] , \y[1] , \y[0] , \k.c , plain);
+        input \a[0] ;
+        wire \a[0] ;
+        input \a[1] ;
+        output \y[1] , \y[0] ;
+        output \k.c ;
+        input plain;
+        \$_XOR_ \g<1> (.A(\a[1] ), .B(\plain ), .Y(\y[1] ));
+        assign { \y[0] , \k.c  } = { \a[0] , 1'h1 };
+        endmodule",
+    )
+    .unwrap();
+    let mut graph = NetlistBuilder::new();
+    let [a0, a1, y1, y0, kc, plain, high] =
+        ["a[0]", "a[1]", "y[1]", "y[0]", "k.c", "plain", "1'b1"].map(|n| graph.net(n));
+    for input in [a0, a1, plain] {
+        graph.add_primary_input(input);
+    }
+    for output in [y1, y0, kc] {
+        graph.add_primary_output(output);
+    }
+    graph.add_gate(GateKind::Xor, y1, &[a1, plain]);
+    graph.add_gate(GateKind::Tie1, high, &[]);
+    graph.add_gate(GateKind::Buf, y0, &[a0]);
+    graph.add_gate(GateKind::Buf, kc, &[high]);
+    compare_named_graphs(parsed, graph.build().unwrap());
+
+    // Every printable ASCII character other than a blank may be in a name.
+    let name: String = (b'!'..=b'~').map(char::from).collect();
+    let graph = parse_verilog(&format!("module m(\\{name} ); input \\{name} ; endmodule")).unwrap();
+    assert_eq!(graph.net_name(graph.primary_inputs()[0]), name);
+}
+
+#[test]
+fn cell_pins_take_every_one_bit_form() {
+    // Provenance: original construction. Each pin is connected through a
+    // different one-bit form: a one-bit part select, a constant in each
+    // base, a one-item concatenation and a whole one-bit vector. The
+    // reference names the single net each form stands for.
+    let parsed = parse_verilog(
+        r"
+        module pins(a, y);
+        input [1:0] a; output [3:0] y; wire [0:0] one;
+        AND g0 (.A(a[1:1]), .B(1'h1), .Y(y[3]));
+        OR g1 (.A({a[0]}), .B(1'D0), .Y(y[2:2]));
+        XOR g2 (.A(1'o1), .B(one), .Y({y[1]}));
+        BUF g3 (.A(1'b0), .Y(one[0]));
+        assign y[0] = one;
+        endmodule",
+    )
+    .unwrap();
+    let mut graph = NetlistBuilder::new();
+    let [a1, a0, y3, y2, y1, y0, one, low, high] = [
+        "a[1]", "a[0]", "y[3]", "y[2]", "y[1]", "y[0]", "one[0]", "1'b0", "1'b1",
+    ]
+    .map(|n| graph.net(n));
+    graph.add_primary_input(a1);
+    graph.add_primary_input(a0);
+    for output in [y3, y2, y1, y0] {
+        graph.add_primary_output(output);
+    }
+    graph.add_gate(GateKind::Tie0, low, &[]);
+    graph.add_gate(GateKind::Tie1, high, &[]);
+    graph.add_gate(GateKind::And, y3, &[a1, high]);
+    graph.add_gate(GateKind::Or, y2, &[a0, low]);
+    graph.add_gate(GateKind::Xor, y1, &[high, one]);
+    graph.add_gate(GateKind::Buf, one, &[low]);
+    graph.add_gate(GateKind::Buf, y0, &[one]);
+    compare_named_graphs(parsed, graph.build().unwrap());
+}
+
+/// Puts `statement` on line 3 of a module with a descending input `a`, an
+/// ascending input `u`, a four-bit output `y` and a scalar output `z`.
+fn with_statement(statement: &str) -> String {
+    format!(
+        "module m(a, u, y, z);\n\
+         input [3:0] a; input [0:3] u; output [3:0] y; output z;\n\
+         {statement}\nendmodule"
+    )
+}
+
+#[test]
+fn mismatched_widths_and_unknown_digits_point_to_the_operand() {
+    // Provenance: original construction. Each statement breaks one rule and
+    // the expected column is counted by hand to the first character of the
+    // operand at fault: the right-hand side of a mismatched assignment, the
+    // connection of a pin, or the constant holding the digit.
+    for (statement, reason) in [
+        (
+            "assign y = a[1:0];",
+            "3:12: width mismatch: 4-bit left-hand side, 2-bit right-hand side",
+        ),
+        (
+            "assign z = a;",
+            "3:12: width mismatch: 1-bit left-hand side, 4-bit right-hand side",
+        ),
+        (
+            "assign y = 3'h7;",
+            "3:12: width mismatch: 4-bit left-hand side, 3-bit right-hand side",
+        ),
+        (
+            "assign {z, y[0]} = {a, u};",
+            "3:20: width mismatch: 2-bit left-hand side, 8-bit right-hand side",
+        ),
+        // The size of a constant is compared before any bit is expanded.
+        (
+            "assign y = 4294967295'h0;",
+            "3:12: width mismatch: 4-bit left-hand side, 4294967295-bit right-hand side",
+        ),
+        (
+            "BUF g (.A(a), .Y(z));",
+            "3:11: pin `A` needs a 1-bit connection, found 4 bits",
+        ),
+        (
+            "BUF g (.A(a[0]), .Y(y));",
+            "3:21: pin `Y` needs a 1-bit connection, found 4 bits",
+        ),
+        (
+            "AND g (.A(a[0]), .B(2'b01), .Y(z));",
+            "3:21: pin `B` needs a 1-bit connection, found 2 bits",
+        ),
+        (
+            "assign z = 1'bx;",
+            "3:12: constant has an `x` digit; every bit must be 0 or 1",
+        ),
+        (
+            "assign z = 1'hZ;",
+            "3:12: constant has a `z` digit; every bit must be 0 or 1",
+        ),
+        (
+            "assign y = 4'b1?01;",
+            "3:12: constant has a `z` digit; every bit must be 0 or 1",
+        ),
+        (
+            "assign y = 4'dX;",
+            "3:12: constant has an `x` digit; every bit must be 0 or 1",
+        ),
+        (
+            "AND g (.A(1'dx), .B(a[0]), .Y(z));",
+            "3:11: constant has an `x` digit; every bit must be 0 or 1",
+        ),
+        (
+            "assign y = {a[3:1], 1'bz};",
+            "3:21: constant has a `z` digit; every bit must be 0 or 1",
+        ),
+    ] {
+        let error = parse_verilog(&with_statement(statement)).unwrap_err();
+        assert_eq!(error.to_string(), reason, "{statement}");
+    }
+}
+
+#[test]
+fn selects_outside_or_against_a_range_point_to_the_operand() {
+    // Provenance: original construction. Each select names a bit `a[3:0]`
+    // or `u[0:3]` does not have, or runs against the declared direction.
+    // Columns are counted by hand to the name the select follows.
+    for (statement, reason) in [
+        ("assign z = a[4];", "3:12: bit 4 outside `a[3:0]`"),
+        ("assign y[1:0] = u[3:4];", "3:17: bit 4 outside `u[0:3]`"),
+        ("assign y[4:3] = a[1:0];", "3:8: bit 4 outside `y[3:0]`"),
+        ("NOT g (.A(u[4]), .Y(z));", "3:11: bit 4 outside `u[0:3]`"),
+        (
+            "assign y[1:0] = a[0:1];",
+            "3:17: part select `[0:1]` runs against `a[3:0]`",
+        ),
+        (
+            "assign y[1:0] = u[1:0];",
+            "3:17: part select `[1:0]` runs against `u[0:3]`",
+        ),
+        ("assign z[0:0] = a[0];", "3:8: bit select on scalar `z`"),
+        ("assign z = b;", "3:12: undeclared net `b`"),
+    ] {
+        let error = parse_verilog(&with_statement(statement)).unwrap_err();
+        assert_eq!(error.to_string(), reason, "{statement}");
+    }
+}
+
+#[test]
+fn a_second_driver_points_to_the_bit_driven_twice() {
+    // Provenance: original construction. Each case drives one bit from two
+    // places: twice in one concatenation, from two assignments, from a cell
+    // and an assignment in either order, from a scan cell, from two cells,
+    // or on an input port. The column is counted by hand to the operand
+    // holding the second driver.
+    for (statement, reason) in [
+        (
+            "assign {y[3:2], y[2:1]} = a;",
+            "3:17: `y[2]` already has a driver",
+        ),
+        (
+            "assign z = a[0]; assign z = a[1];",
+            "3:25: `z` already has a driver",
+        ),
+        (
+            "NOT g (.A(a[0]), .Y(z)); assign z = a[1];",
+            "3:33: `z` already has a driver",
+        ),
+        (
+            "assign y = a; NOT g (.A(a[0]), .Y(y[1]));",
+            "3:35: `y[1]` already has a driver",
+        ),
+        (
+            "DFT_SCAN s (.D(a[0]), .Q(z)); assign z = a[1];",
+            "3:38: `z` already has a driver",
+        ),
+        (
+            "TIE1 p (.Y(z)); TIE0 q (.Y(z));",
+            "3:28: `z` already has a driver",
+        ),
+        ("assign a[0] = z;", "3:8: `a[0]` already has a driver"),
+    ] {
+        let error = parse_verilog(&with_statement(statement)).unwrap_err();
+        assert_eq!(error.to_string(), reason, "{statement}");
+    }
+    // An input declared after its net was driven is the second driver.
+    let late = "module m(a);\nwire a;\nTIE0 t (.Y(a));\ninput a;\nendmodule";
+    let error = parse_verilog(late).unwrap_err();
+    assert_eq!(error.to_string(), "4:7: `a` already has a driver");
+}
+
+#[test]
+fn two_nets_that_would_share_a_name_are_rejected() {
+    // Provenance: original construction. An escaped scalar is spelled like
+    // bit 1 of a vector, in either declaration order, and an escaped scalar
+    // is spelled like the net of a constant driver, declared before and
+    // after the constant is used. Columns are counted by hand to the
+    // declaration or constant that asks for the name second.
+    for (source, reason) in [
+        (
+            "module m(a, \\a[1] );\ninput [1:0] a;\ninput \\a[1] ;\nendmodule",
+            "3:7: net name `a[1]` is already in use",
+        ),
+        (
+            "module m(a, \\a[1] );\ninput \\a[1] ;\ninput [1:0] a;\nendmodule",
+            "3:13: net name `a[1]` is already in use",
+        ),
+        (
+            "module m(y);\noutput y; wire \\1'b1 ;\nassign y = 1'h1;\nendmodule",
+            "3:12: constant 1 needs the net name `1'b1`, which is already in use",
+        ),
+        (
+            "module m(y);\noutput y;\nassign y = 1'h0;\nwire \\1'b0 ;\nendmodule",
+            "4:6: net name `1'b0` is already in use",
+        ),
+    ] {
+        let error = parse_verilog(source).unwrap_err();
+        assert_eq!(error.to_string(), reason, "{source}");
+    }
+    // An escaped bit name beside a vector of another name is no collision.
+    let graph =
+        parse_verilog("module m(a, \\b[1] ); input [1:0] a; input \\b[1] ; endmodule").unwrap();
+    let names: Vec<_> = graph
+        .primary_inputs()
+        .iter()
+        .map(|&net| graph.net_name(net))
+        .collect();
+    assert_eq!(names, ["a[1]", "a[0]", "b[1]"]);
+    // Nor does an escaped name stand for bit 1 of the vector `a`.
+    let error = parse_verilog(&with_statement("assign z = \\a[1] ;")).unwrap_err();
+    assert_eq!(error.to_string(), "3:12: undeclared net `a[1]`");
+}
+
+#[test]
+fn malformed_constants_expressions_and_names_are_rejected() {
+    // Provenance: original construction. Each statement holds one constant
+    // or expression outside the documented subset; the column is counted by
+    // hand to the token at fault.
+    for (statement, reason) in [
+        (
+            "assign z = 5;",
+            "3:12: expected a net or a sized constant such as `4'ha`",
+        ),
+        (
+            "assign z = 'h1;",
+            "3:12: expected a net or a sized constant such as `4'ha`",
+        ),
+        (
+            "assign z = 0'b0;",
+            "3:12: constant size must be a decimal count from 1 to 4294967295",
+        ),
+        (
+            "assign z = 4294967296'b0;",
+            "3:12: constant size must be a decimal count from 1 to 4294967295",
+        ),
+        (
+            "assign z = 1'sb1;",
+            "3:12: constant base must be `b`, `o`, `d` or `h`",
+        ),
+        ("assign z = 1'b;", "3:12: constant has no digits"),
+        ("assign z = 1'b2;", "3:12: `2` is not a binary digit"),
+        ("assign z = 1'o8;", "3:12: `8` is not an octal digit"),
+        ("assign z = 1'da;", "3:12: `a` is not a decimal digit"),
+        ("assign z = 1'hg;", "3:12: `g` is not a hexadecimal digit"),
+        ("assign z = 1'b_1;", "3:12: `_` is not a binary digit"),
+        (
+            "assign z = 1'h3;",
+            "3:12: constant needs 2 bits but its size is 1",
+        ),
+        (
+            "assign y = 4'd16;",
+            "3:12: constant needs 5 bits but its size is 4",
+        ),
+        (
+            "assign y = 4'd340282366920938463463374607431768211456;",
+            "3:12: decimal constant exceeds 128 bits",
+        ),
+        (
+            "assign y = {a[1:0], {a[3:2]}};",
+            "3:21: expected an identifier",
+        ),
+        ("assign {y[3:1], 1'b0} = a;", "3:17: expected an identifier"),
+        (
+            "assign y = {2{a[1:0]}};",
+            "3:13: expected a net or a sized constant such as `4'ha`",
+        ),
+        ("assign y = {};", "3:13: expected an identifier"),
+    ] {
+        let error = parse_verilog(&with_statement(statement)).unwrap_err();
+        assert_eq!(error.to_string(), reason, "{statement}");
+    }
+    for (source, reason) in [
+        (
+            "module m(\\ );\nendmodule",
+            "1:10: escaped identifier has no characters",
+        ),
+        (
+            "module m(\\caf\u{e9} );\nendmodule",
+            "1:10: escaped identifier holds a character outside printable ASCII",
+        ),
+    ] {
+        let error = parse_verilog(source).unwrap_err();
+        assert_eq!(error.to_string(), reason, "{source}");
+    }
+    // One operand more than a module can declare bits, on line 3 after
+    // `assign y = {` and 262,144 operands of two bytes each.
+    let long = with_statement(&format!("assign y = {{{}a}};", "a,".repeat(262_144)));
+    let error = parse_verilog(&long).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "3:524301: concatenation exceeds 262144 operands"
+    );
+    // The widest decimal value and a constant wider than its digits.
+    let graph = parse_verilog(
+        "module m(y); output [129:0] y;\n\
+         assign y = 130'd340282366920938463463374607431768211455;\nendmodule",
+    )
+    .unwrap();
+    let driver = |index: u32| {
+        let net = graph.net_id(&format!("y[{index}]")).unwrap();
+        let dft_atpg::fault::Driver::Gate(buffer) = graph.driver(net) else {
+            panic!("y[{index}] is not driven by a gate");
+        };
+        graph.net_name(graph.gate(buffer).inputs()[0])
+    };
+    assert_eq!([driver(129), driver(128)], ["1'b0", "1'b0"]);
+    assert!((0..128).all(|index| driver(index) == "1'b1"));
+}
+
+#[test]
+fn names_only_an_escape_can_spell_stop_at_the_scan_check() {
+    // Provenance: original construction. An AND of two inputs whose names
+    // are not plain identifiers, and a constant output. The copy below adds
+    // one flip-flop on its own clock, so the names are all the scan
+    // design-rule check can object to. Both exporters take a stitched
+    // design, and only `Design::stitch` makes one.
+    use dft_atpg::scan::{Clock, DesignBuilder, Diagnostic, Reset};
+    let graph = parse_verilog(
+        r"
+        module names(\a[1] , \k.c , y, one);
+        input \a[1] , \k.c ; output y, one;
+        AND g (.A(\a[1] ), .B(\k.c ), .Y(y));
+        assign one = 1'h1;
+        endmodule",
+    )
+    .unwrap();
+    let mut design = DesignBuilder::new("names");
+    let nets: Vec<_> = graph
+        .nets()
+        .map(|net| design.net(graph.net_name(net)))
+        .collect();
+    for &input in graph.primary_inputs() {
+        design.add_primary_input(nets[input.index()]);
+    }
+    for &pin in graph.primary_outputs() {
+        design.add_primary_output(nets[graph.pin(pin).net.index()]);
+    }
+    for id in graph.gates() {
+        let gate = graph.gate(id);
+        let inputs: Vec<_> = gate.inputs().iter().map(|net| nets[net.index()]).collect();
+        design.add_gate(gate.kind(), nets[gate.output().index()], &inputs);
+    }
+    let [clk, d, q] = ["clk", "d", "q"].map(|n| design.net(n));
+    design.add_primary_input(clk);
+    design.add_gate(GateKind::Not, d, &[q]);
+    design.add_flip_flop("state", d, q, Clock::rising(clk), Reset::None);
+    let Err(refused) = design.build().unwrap().stitch(1) else {
+        panic!("a design with names that are not identifiers was stitched");
+    };
+    let expected = ["a[1]", "k.c", "1'b1"].map(|name| Diagnostic::NotAnIdentifier {
+        name: name.to_owned(),
+        what: "net",
+    });
+    assert_eq!(refused.reported(), expected);
 }
