@@ -18,31 +18,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::{Expect, Pattern, PatternError, Testbench};
 use crate::fault::{GateKind, NetId, ScanCellId};
 use crate::scan::{Clock, Design, DesignBuilder, Reset, Stitched, SCAN_EN, SCAN_IN, SCAN_OUT};
+use crate::test_support::evaluate_combinational;
 
 use Expect::{DontCare, One, Zero};
-
-/// The function of one gate, as documented on [`GateKind`].
-fn evaluate(kind: GateKind, inputs: &[bool]) -> bool {
-    match kind {
-        GateKind::Buf => inputs[0],
-        GateKind::Not => !inputs[0],
-        GateKind::And => inputs.iter().all(|&value| value),
-        GateKind::Nand => !inputs.iter().all(|&value| value),
-        GateKind::Or => inputs.iter().any(|&value| value),
-        GateKind::Nor => !inputs.iter().any(|&value| value),
-        GateKind::Xor => inputs.iter().filter(|&&value| value).count() % 2 == 1,
-        GateKind::Xnor => inputs.iter().filter(|&&value| value).count() % 2 == 0,
-        GateKind::Mux => {
-            if inputs[GateKind::MUX_SELECT] {
-                inputs[GateKind::MUX_DATA1]
-            } else {
-                inputs[GateKind::MUX_DATA0]
-            }
-        }
-        GateKind::Tie0 => false,
-        GateKind::Tie1 => true,
-    }
-}
 
 /// A two-valued model of a stitched design with scan disabled. The state of
 /// every flip-flop is set directly and [`respond`](Model::respond) evaluates
@@ -70,15 +48,7 @@ impl<'a> Model<'a> {
     fn respond(&self) -> (Vec<bool>, Vec<bool>) {
         let netlist = self.stitched.design().netlist();
         let mut values = self.values.clone();
-        for &id in netlist.topological_order() {
-            let gate = netlist.gate(id);
-            let inputs: Vec<bool> = gate
-                .inputs()
-                .iter()
-                .map(|&net| values[net.index()])
-                .collect();
-            values[gate.output().index()] = evaluate(gate.kind(), &inputs);
-        }
+        evaluate_combinational(netlist, &mut values);
         let outputs = self
             .stitched
             .original_outputs()

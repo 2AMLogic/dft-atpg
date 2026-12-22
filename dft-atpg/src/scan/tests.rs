@@ -9,6 +9,7 @@
 
 use super::*;
 use crate::fault::{Driver, GateId, GateKind, NetId, ScanCellId};
+use crate::test_support::evaluate_combinational;
 use crate::verilog_name::{is_identifier, is_keyword, KEYWORDS};
 
 /// A two-valued simulator of a [`Design`]: every net is 0 or 1, and
@@ -59,15 +60,7 @@ impl<'a> Simulator<'a> {
     /// Evaluates the combinational logic, then samples every flip-flop.
     fn clock(&mut self) {
         let netlist = self.design.netlist();
-        for &id in netlist.topological_order() {
-            let gate = netlist.gate(id);
-            let inputs: Vec<bool> = gate
-                .inputs()
-                .iter()
-                .map(|&net| self.values[net.index()])
-                .collect();
-            self.values[gate.output().index()] = evaluate(gate.kind(), &inputs);
-        }
+        evaluate_combinational(netlist, &mut self.values);
         let sampled: Vec<(usize, bool)> = netlist
             .scan_cells()
             .map(|cell| {
@@ -92,29 +85,6 @@ impl<'a> Simulator<'a> {
         for (net, value) in sampled {
             self.values[net] = value;
         }
-    }
-}
-
-/// The function of one gate, as documented on [`GateKind`].
-fn evaluate(kind: GateKind, inputs: &[bool]) -> bool {
-    match kind {
-        GateKind::Buf => inputs[0],
-        GateKind::Not => !inputs[0],
-        GateKind::And => inputs.iter().all(|&value| value),
-        GateKind::Nand => !inputs.iter().all(|&value| value),
-        GateKind::Or => inputs.iter().any(|&value| value),
-        GateKind::Nor => !inputs.iter().any(|&value| value),
-        GateKind::Xor => inputs.iter().filter(|&&value| value).count() % 2 == 1,
-        GateKind::Xnor => inputs.iter().filter(|&&value| value).count() % 2 == 0,
-        GateKind::Mux => {
-            if inputs[GateKind::MUX_SELECT] {
-                inputs[GateKind::MUX_DATA1]
-            } else {
-                inputs[GateKind::MUX_DATA0]
-            }
-        }
-        GateKind::Tie0 => false,
-        GateKind::Tie1 => true,
     }
 }
 
