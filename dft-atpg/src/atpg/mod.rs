@@ -1,12 +1,16 @@
-//! Stuck-at test generation for one target: bounded PODEM with a SAT
-//! fallback.
+//! Stuck-at test generation: for one target, bounded PODEM with a SAT
+//! fallback; for a whole netlist, a flow with fault dropping and
+//! compaction.
 //!
 //! An [`Atpg`] takes one [`StuckAtFault`] of a [`Netlist`] at a time and
 //! answers with an [`Outcome`]: the detecting [`Pattern`], a proof that the
 //! fault is [`Redundant`](Outcome::Redundant), or
 //! [`Aborted`](Outcome::Aborted) with the reason no verdict was reached.
-//! The multi-fault loop, fault dropping and compaction belong to the
-//! caller.
+//!
+//! [`Flow`] runs the generator over every representative of a netlist,
+//! drops the faults each pattern detects and compacts the patterns; a
+//! [`TestSet`] holds what one run produces and its [`Summary`] the
+//! coverage report.
 //!
 //! # Sources
 //!
@@ -91,6 +95,14 @@ use crate::fault::{Netlist, StuckAtFault};
 use crate::podem::{self, Podem};
 use crate::sat::{self, Miter, ResourceLimit, Solver};
 use crate::sim::{FaultSimulator, Pattern};
+
+mod compaction;
+mod flow;
+mod report;
+
+pub use compaction::{compact, merge, Fill};
+pub use flow::{Counters, Flow, TestSet};
+pub use report::{Status, Summary};
 
 /// The result of one [`Atpg::generate`] call.
 #[derive(Clone, Debug, PartialEq, Eq)]
