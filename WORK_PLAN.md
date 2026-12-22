@@ -8,7 +8,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T14:21:44Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T18:54:24Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -19,20 +19,19 @@ _None._
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-- **#9**: Implement bounded five-valued PODEM and SCOAP-guided search
+- **#15**: Verify ATPG scan replay with an external Icarus stuck-at oracle
 
 ## Important
 
 `loom:important`; taken before unlabelled work.
 
-- **#11**: Encode stuck-at fault miters in CNF and integrate SAT fallback *(held)*
-- **#12**: Integrate fault dropping, X-aware pattern compaction and coverage reports *(held)*
+_None._
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-_None._
+- **#15**: Verify ATPG scan replay with an external Icarus stuck-at oracle
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -62,11 +61,11 @@ _None._
 
 Issues carrying `loom:curated`.
 
-_None._
+- **#15**: Verify ATPG scan replay with an external Icarus stuck-at oracle *(curated)*
 
 ## Proposed (Architect / Hermit)
 
-_None._
+- **#47**: Share one truth-table oracle and circuit set between the PODEM unit tests and the integration tests *(hermit)*
 
 ## Epics
 
@@ -78,13 +77,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 1 |
-| Important | 2 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| Important | 0 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
 | In Progress (`loom:building`) | 0 |
-| Held, no other bucket | 4 |
+| Held, no other bucket | 2 |
 | PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 0 |
-| Architect / Hermit proposals | 0 |
+| Curated | 1 |
+| Architect / Hermit proposals | 1 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
