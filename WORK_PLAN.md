@@ -8,32 +8,31 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T04:28:42Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T14:21:44Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#17**: Bump Repo Skills 0.29.28 -> 0.29.29 *(held: champion merge-risk hold)*
+_None._
 
 ## Very Important
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-- **#6**: Parse a basic Yosys-mapped structural Verilog subset into the primitive graph
+- **#9**: Implement bounded five-valued PODEM and SCOAP-guided search
 
 ## Important
 
 `loom:important`; taken before unlabelled work.
 
-- **#1**: CI clean-room licence gate, structural stuck-at fault collapse, and 64-way bit-parallel fault simulator *(held)*
-- **#8**: Implement 64-pattern bit-parallel stuck-at fault simulation and dropping
+- **#11**: Encode stuck-at fault miters in CNF and integrate SAT fallback *(held)*
+- **#12**: Integrate fault dropping, X-aware pattern compaction and coverage reports *(held)*
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#6**: Parse a basic Yosys-mapped structural Verilog subset into the primitive graph
-- **#8**: Implement 64-pattern bit-parallel stuck-at fault simulation and dropping
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -57,15 +56,13 @@ _None._
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#17**: Bump Repo Skills 0.29.28 -> 0.29.29 *(held: champion merge-risk hold)*
+_None._
 
 ## Proposed
 
 Issues carrying `loom:curated`.
 
-- **#6**: Parse a basic Yosys-mapped structural Verilog subset into the primitive graph *(curated)*
-- **#8**: Implement 64-pattern bit-parallel stuck-at fault simulation and dropping *(curated)*
-- **#32**: Scan testbench reports an altered pattern name containing a carriage return *(curated)*
+_None._
 
 ## Proposed (Architect / Hermit)
 
@@ -79,15 +76,15 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 1 |
+| Operator merge-risk holds | 0 |
 | Very important | 1 |
 | Important | 2 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 2 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 0 |
-| Held, no other bucket | 7 |
+| Held, no other bucket | 4 |
 | PRs awaiting review | 0 |
-| Approved PRs awaiting merge | 1 |
-| Curated | 3 |
+| Approved PRs awaiting merge | 0 |
+| Curated | 0 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
