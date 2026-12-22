@@ -653,7 +653,6 @@ fn quoted(text: &str) -> String {
             '%' => out.push_str("%%"),
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
             control if control.is_control() => write!(out, "\\{:03o}", u32::from(character as u8))
                 .expect("writing to a `String` cannot fail"),
             other => out.push(other),

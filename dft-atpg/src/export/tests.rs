@@ -1009,6 +1009,49 @@ fn a_pattern_name_keeps_its_place_in_a_display_and_a_comment() {
 }
 
 #[test]
+fn a_carriage_return_in_a_pattern_name_survives_the_replay() {
+    let stitched = stitch(&unit(), 1);
+    let name = "load\rA";
+    let mut pattern = set();
+    pattern.name = name.to_owned();
+    let verilog = bench(&stitched, vec![pattern]).verilog();
+    assert!(
+        verilog.contains("    $display(\"pattern 0 (load\\015A): pass\");\n"),
+        "{verilog}"
+    );
+    assert!(
+        verilog.contains("// Pattern 0 (load A): load f = 1.\n"),
+        "{verilog}"
+    );
+    if !have_icarus() {
+        return;
+    }
+    let (code, printed) = replay(&stitched.verilog(), &verilog);
+    assert_eq!(code, Some(0), "{printed}");
+    assert!(
+        printed.contains(&format!("pattern 0 ({name}): pass")),
+        "{printed}"
+    );
+    let mut wrong = with_output_flipped(&set(), 0);
+    wrong.name = name.to_owned();
+    let (code, printed) = replay(
+        &stitched.verilog(),
+        &bench(&stitched, vec![wrong]).verilog(),
+    );
+    assert_eq!(code, Some(1), "{printed}");
+    assert!(
+        printed.contains(&format!(
+            "mismatch: pattern 0 ({name}): primary output `y' expected 1'b0, got 1\n"
+        )),
+        "{printed}"
+    );
+    assert!(
+        !printed.contains(&format!("pattern 0 ({name}): pass")),
+        "{printed}"
+    );
+}
+
+#[test]
 fn icarus_fails_a_bench_on_a_wrong_scan_response_bit() {
     if !have_icarus() {
         return;
