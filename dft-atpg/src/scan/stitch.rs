@@ -152,12 +152,7 @@ impl Design {
     ///
     /// [`MAX_REPORTED_DIAGNOSTICS`]: super::MAX_REPORTED_DIAGNOSTICS
     pub fn drc(&self, chains: usize) -> Result<(), Diagnostics> {
-        let found = drc::check(self, chains);
-        if found.is_empty() {
-            Ok(())
-        } else {
-            Err(found)
-        }
+        drc::validate(self, chains).map(drop)
     }
 
     /// Checks the design as [`drc`](Self::drc) does and inserts `chains`
@@ -168,22 +163,15 @@ impl Design {
     /// Returns what [`drc`](Self::drc) returns. Nothing is created for a
     /// design that fails the check.
     pub fn stitch(&self, chains: usize) -> Result<Stitched, Diagnostics> {
-        self.drc(chains)?;
-        Ok(insert(self, chains))
+        let order = drc::validate(self, chains)?;
+        Ok(insert(self, chains, &order))
     }
 }
 
-/// Inserts `chains` chains into `design`, which has passed the check.
-fn insert(design: &Design, chains: usize) -> Stitched {
+/// Inserts `chains` chains into `design`, which has passed the check and
+/// has the flip-flops `order` lists, in the order they are stitched in.
+fn insert(design: &Design, chains: usize, order: &[ScanCellId]) -> Stitched {
     let netlist = design.netlist();
-    let mut order: Vec<ScanCellId> = netlist.scan_cells().collect();
-    order.sort_unstable_by(|&a, &b| {
-        design
-            .flip_flop(a)
-            .name()
-            .cmp(design.flip_flop(b).name())
-            .then(Ord::cmp(&a, &b))
-    });
     let clock = design.flip_flop(order[0]).clock().net;
 
     let mut builder = DesignBuilder::new(design.module());
