@@ -12,6 +12,7 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-22
 
+- **PR #49**: test: check ATPG stuck-at claims on fault-injected scan replays in Icarus
 - **PR #46**: feat: generate tests for a whole fault universe with compaction
 - **PR #45**: feat: add CNF fault miters and a SAT fallback to PODEM
 - **PR #44**: feat: read Yosys constants, vector assigns and escaped bit names
@@ -24,6 +25,8 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 - **PR #31**: feat: emit self-checking Verilog testbenches for scan replay
 - **PR #29**: feat: enumerate and structurally collapse stuck-at faults
 - **PR #28**: refactor: reuse the validated flip-flop order in scan insertion
+- **Issue #3** (closed): Scan-chain stitching and self-checking Verilog testbench emitter verified against fault-injected simulation
+- **Issue #15** (closed): Verify ATPG scan replay with an external Icarus stuck-at oracle
 - **Issue #2** (closed): Combinational and full-scan PODEM + CDCL-SAT stuck-at ATPG with dynamic pattern compaction
 - **Issue #12** (closed): Integrate fault dropping, X-aware pattern compaction and coverage reports
 - **Issue #11** (closed): Encode stuck-at fault miters in CNF and integrate SAT fallback
