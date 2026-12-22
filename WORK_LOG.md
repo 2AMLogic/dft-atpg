@@ -12,9 +12,11 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-22
 
+- **PR #34**: fix: write a carriage return in a pattern name as its octal escape
 - **PR #31**: feat: emit self-checking Verilog testbenches for scan replay
 - **PR #29**: feat: enumerate and structurally collapse stuck-at faults
 - **PR #28**: refactor: reuse the validated flip-flop order in scan insertion
+- **Issue #32** (closed): Scan testbench reports an altered pattern name containing a carriage return
 - **Issue #14** (closed): Emit self-checking Verilog testbenches for scan-pattern replay
 - **Issue #7** (closed): Enumerate and structurally collapse the single-stuck-at fault universe
 - **Issue #24** (closed): Reuse the validated flip-flop order during scan stitching
