@@ -58,13 +58,13 @@ impl Stitched {
 
     /// Returns the nets the primary inputs of the design drove before
     /// scan, in their order.
-    pub(super) fn original_inputs(&self) -> &[NetId] {
+    pub(crate) fn original_inputs(&self) -> &[NetId] {
         &self.design.netlist().primary_inputs()[..self.inputs]
     }
 
     /// Returns the nets the primary outputs of the design read before
     /// scan, in their order.
-    pub(super) fn original_outputs(&self) -> Vec<NetId> {
+    pub(crate) fn original_outputs(&self) -> Vec<NetId> {
         self.design.netlist().primary_outputs()[..self.outputs]
             .iter()
             .map(|&pin| self.design.netlist().pin(pin).net)

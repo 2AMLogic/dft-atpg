@@ -1,0 +1,138 @@
+//! Testbenches exported from a stitched design.
+//!
+//! [`Testbench`] is a self-checking IEEE 1364 Verilog testbench that
+//! replays a list of [`Pattern`]s on a [`Stitched`] design, stops on the
+//! first response that differs from the one expected and finishes when
+//! every pattern passed. The patterns come from the caller: the emitter
+//! runs none of them itself.
+//!
+//! # The pattern input contract
+//!
+//! A [`Pattern`] is one scan test. Every position below is a position in
+//! the chain map: `flops[0]` of a chain is its `first_shift_in`.
+//!
+//! | Member | Length | An entry is |
+//! |---|---|---|
+//! | [`load`](Pattern::load) | one vector per chain, each as long as the chain | the bit the flip-flop at position `p` of chain `k` holds once the load is over |
+//! | [`inputs`](Pattern::inputs) | one bit per primary input other than the clock, in declaration order | the value on that input from the start of the load until the capture edge |
+//! | [`outputs`](Pattern::outputs) | one bit per primary output, in declaration order | what that output shows once the capture inputs have settled, before the capture edge |
+//! | [`response`](Pattern::response) | one vector per chain, each as long as the chain | the state the flip-flop at position `p` of chain `k` holds after the capture edge |
+//!
+//! - The clock is a primary input of the design and the bench drives it,
+//!   so it takes no bit in [`inputs`](Pattern::inputs).
+//! - A synchronous reset net is an ordinary input: the pattern supplies it
+//!   in [`inputs`](Pattern::inputs). It is driven from the start of the
+//!   load, where `scan_en` at 1 overrides it, and takes effect at the
+//!   capture edge alone.
+//! - A net that is both a primary input and a primary output is an `inout`
+//!   port. It takes a bit in [`inputs`](Pattern::inputs) and one in
+//!   [`outputs`](Pattern::outputs), and the bench drives it through a net
+//!   so that it can read it back.
+//! - [`load`](Pattern::load) and [`inputs`](Pattern::inputs) are always 0
+//!   or 1. An `x` on either would reach the logic, and each simulator
+//!   resolves it its own way, so a don't-care there is filled before the
+//!   pattern is built.
+//! - Every identifier the bench declares begins with `tb_`, or with the
+//!   first of `tb1_`, `tb2_`, ... that neither the module nor a port of the
+//!   design begins with, and its module is `<module>_tb` unless a port has
+//!   that name. Nothing the bench names is the design or a port of it.
+//!
+//! [`Testbench::new`] checks every pattern against the design and returns
+//! the first [`PatternError`]: an empty list, a [`load`](Pattern::load) or
+//! [`response`](Pattern::response) without one vector per chain or with a
+//! vector longer or shorter than its chain, an
+//! [`inputs`](Pattern::inputs) or [`outputs`](Pattern::outputs) of the
+//! wrong length, or a pattern whose every expected bit is a don't care,
+//! which the bench could pass without comparing anything.
+//!
+//! # Unequal chain lengths
+//!
+//! Let `M` be the `shift_cycles` of the chain map and `L` the length of
+//! chain `k`. The bench follows the shift order of the [`scan`] module.
+//!
+//! - **Load.** `M` rising edges with `scan_en` at 1. The bit for position
+//!   `p` goes on `scan_in[k]` at edge `M - 1 - p`, so a chain shorter than
+//!   `M` takes its `L` bits on the last `L` edges. On the `M - L` edges
+//!   before them the bench drives `scan_in[k]` with 0, which the chain
+//!   does not keep.
+//! - **Unload.** `scan_out[k]` is compared on cycles `0` to `L - 1`. Cycle
+//!   `t` is after `t` rising edges with `scan_en` at 1 have followed the
+//!   capture edge, and `scan_out[k]` shows there the state position
+//!   `L - 1 - t` held at the capture, so `first_shift_out` comes first.
+//!   The `M - L` later cycles of a short chain are not compared.
+//!
+//! # Expected don't-care bits
+//!
+//! An expected bit is [`Expect::Zero`], [`Expect::One`] or
+//! [`Expect::DontCare`]. The bench compares the first two with `!==`, so a
+//! response of `x` or `z` fails as well, and writes no comparison for a
+//! don't care. A don't care is for a response the pattern does not
+//! observe; it is not a tolerance for a wrong value.
+//!
+//! # Sampling points
+//!
+//! The clock rests at 0 and every rising edge lasts five time steps:
+//!
+//! 1. **Load.** [`inputs`](Pattern::inputs) are driven, `scan_en` rises to
+//!    1, and `M` edges shift [`load`](Pattern::load) in.
+//! 2. **Capture.** `scan_en` falls to 0. Five time steps later
+//!    [`outputs`](Pattern::outputs) are compared; then one rising edge
+//!    captures.
+//! 3. **Unload.** `scan_en` rises to 1 and [`response`](Pattern::response)
+//!    is compared cycle by cycle, with a rising edge between two cycles.
+//!
+//! A mismatch stops the bench at the comparison that found it, after a
+//! report naming the pattern, the response and the two values, such as
+//! `mismatch: pattern 1 (reset): scan_out[0] at unload cycle 2 (c0)
+//! expected 1'b0, got 1`.
+//!
+//! # Exit status
+//!
+//! IEEE 1364 has no task that sets the exit status, and `$fatal` is
+//! SystemVerilog, so the bench is content with `$stop` on a mismatch and
+//! `$finish` once every pattern passed. What `$stop` does to the status is
+//! the simulator's choice, and so is the run command.
+//! Oracle: Icarus Verilog 13.0, run as an external black-box binary, with
+//! `iverilog -o replay design.v bench.v` and `vvp -N replay`: the replay
+//! exits 1 where the bench stopped and 0 where it finished, while `vvp
+//! replay` exits 0 either way.
+//!
+//! ```
+//! use dft_atpg::export::{Expect, Pattern, Testbench};
+//! use dft_atpg::fault::GateKind;
+//! use dft_atpg::scan::{Clock, DesignBuilder, Reset};
+//!
+//! let mut builder = DesignBuilder::new("unit");
+//! let clk = builder.net("clk");
+//! builder.add_primary_input(clk);
+//! let d = builder.net("d");
+//! builder.add_primary_input(d);
+//! let (f, x, y) = (builder.net("f"), builder.net("x"), builder.net("y"));
+//! builder.add_gate(GateKind::Not, x, &[f]);
+//! builder.add_gate(GateKind::And, y, &[f, d]);
+//! builder.add_flip_flop("f", x, f, Clock::rising(clk), Reset::None);
+//! builder.add_primary_output(y);
+//! let design = builder.build()?;
+//!
+//! let stitched = design.stitch(1)?;
+//! let pattern = Pattern {
+//!     name: "set".to_owned(),
+//!     load: vec![vec![true]],
+//!     inputs: vec![true],
+//!     outputs: vec![Expect::One],
+//!     response: vec![vec![Expect::Zero]],
+//! };
+//! let bench = Testbench::new(&stitched, vec![pattern])?;
+//! assert_eq!(bench.module(), "unit_tb");
+//! assert!(bench.verilog().contains("if (tb_y !== 1'b1) begin"));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! [`Stitched`]: crate::scan::Stitched
+//! [`scan`]: crate::scan
+
+mod testbench;
+#[cfg(test)]
+mod tests;
+
+pub use testbench::{Expect, Pattern, PatternError, Testbench};
