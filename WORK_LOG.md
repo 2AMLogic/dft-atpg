@@ -12,10 +12,18 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-22
 
+- **PR #39**: feat: add 64-pattern bit-parallel three-valued fault simulator
+- **PR #38**: test: share Boolean gate evaluation between scan and replay tests
+- **PR #37**: feat: parse mapped structural Verilog into fault netlists
+- **PR #17**: Bump Repo Skills 0.29.28 -> 0.29.29
 - **PR #34**: fix: write a carriage return in a pattern name as its octal escape
 - **PR #31**: feat: emit self-checking Verilog testbenches for scan replay
 - **PR #29**: feat: enumerate and structurally collapse stuck-at faults
 - **PR #28**: refactor: reuse the validated flip-flop order in scan insertion
+- **Issue #1** (closed): CI clean-room licence gate, structural stuck-at fault collapse, and 64-way bit-parallel fault simulator
+- **Issue #8** (closed): Implement 64-pattern bit-parallel stuck-at fault simulation and dropping
+- **Issue #36** (closed): Share Boolean gate evaluation between scan and replay tests
+- **Issue #6** (closed): Parse a basic Yosys-mapped structural Verilog subset into the primitive graph
 - **Issue #32** (closed): Scan testbench reports an altered pattern name containing a carriage return
 - **Issue #14** (closed): Emit self-checking Verilog testbenches for scan-pattern replay
 - **Issue #7** (closed): Enumerate and structurally collapse the single-stuck-at fault universe
