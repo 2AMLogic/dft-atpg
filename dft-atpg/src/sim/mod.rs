@@ -61,7 +61,7 @@ use std::collections::HashSet;
 use std::fmt;
 
 use crate::fault::{CollapsedFaults, FaultSite, GateId, Netlist, PinId, StuckAtFault};
-use logic::evaluate;
+pub(crate) use logic::evaluate;
 pub use logic::{Logic, Tri};
 
 /// One test pattern: the value of every combinational input of a
