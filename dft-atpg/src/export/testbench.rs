@@ -472,13 +472,16 @@ impl<'a> Testbench<'a> {
         line(out, format_args!("    {scan_en} = 1'b1;\n"));
         for edge in 0..shifts {
             let position = shifts - 1 - edge;
-            let mut value = 0;
             let mut takes = Vec::new();
+            // The bits of the literal, from chain 0 up: a design may have
+            // more chains than any host integer has bits.
+            let mut bits = Vec::with_capacity(chains);
             for (chain_index, chain) in map.chains().iter().enumerate() {
                 if position < chain.length() {
-                    value |= usize::from(pattern.load[chain_index][position]) << chain_index;
+                    bits.push(pattern.load[chain_index][position]);
                     takes.push(format!("chain {chain_index} takes position {position}"));
                 } else {
+                    bits.push(false);
                     takes.push(format!("padding on chain {chain_index}"));
                 }
             }
@@ -489,15 +492,10 @@ impl<'a> Testbench<'a> {
                     takes.join("; ")
                 ),
             );
-            let bits: String = (0..chains)
+            let bits: String = bits
+                .iter()
                 .rev()
-                .map(|chain_index| {
-                    if value >> chain_index & 1 == 1 {
-                        '1'
-                    } else {
-                        '0'
-                    }
-                })
+                .map(|&bit| if bit { '1' } else { '0' })
                 .collect();
             line(out, format_args!("    {scan_in} = {chains}'b{bits};\n"));
             line(out, format_args!("    {pulse};\n"));

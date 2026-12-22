@@ -1167,3 +1167,58 @@ fn icarus_agrees_with_a_model_that_never_shifts_on_every_chain_count() {
         );
     }
 }
+
+/// `usize::BITS + 1` flip-flops that each hold their own value, so that a
+/// stitch with one chain each has more chains than a host word has bits.
+///
+/// Provenance: original construction. `w{i}' = w{i}`.
+fn wide() -> Design {
+    let mut builder = DesignBuilder::new("wide");
+    let [clk] = inputs(&mut builder, ["clk"]);
+    for index in 0..=usize::BITS {
+        let name = format!("w{index}");
+        let q = builder.net(&name);
+        builder.add_flip_flop(&name, q, q, Clock::rising(clk), Reset::None);
+    }
+    build(builder)
+}
+
+/// A pattern for `wide`, one flip-flop to a chain, that loads 1 on the last
+/// chain and 0 on every other.
+///
+/// Provenance: original construction, derived by hand from the equations of
+/// `wide`: the capture leaves every state as loaded.
+fn last_chain_only() -> Pattern {
+    let last = usize::BITS;
+    Pattern {
+        name: "last".to_owned(),
+        load: (0..=last).map(|chain| vec![chain == last]).collect(),
+        inputs: vec![],
+        outputs: vec![],
+        response: (0..=last)
+            .map(|chain| vec![expected(false, chain == last)])
+            .collect(),
+    }
+}
+
+#[test]
+fn a_load_is_as_wide_as_the_chains_beyond_a_host_word() {
+    let chains = usize::try_from(usize::BITS).expect("a word width fits a word") + 1;
+    let stitched = stitch(&wide(), chains);
+    let verilog = bench(&stitched, vec![last_chain_only()]).verilog();
+    let load = format!("{chains}'b1{}", "0".repeat(chains - 1));
+    let unload = format!("{chains}'b{}", "0".repeat(chains));
+    assert_eq!(
+        scan_in_drives(&verilog),
+        [unload.as_str(), load.as_str(), unload.as_str()]
+    );
+    if !have_icarus() {
+        return;
+    }
+    let (code, output) = replay(&stitched.verilog(), &verilog);
+    assert_eq!(code, Some(0), "{output}");
+    assert!(
+        output.contains(&format!("pass: 1 pattern, {chains} comparisons\n")),
+        "{output}"
+    );
+}
