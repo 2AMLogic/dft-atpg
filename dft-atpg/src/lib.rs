@@ -12,6 +12,11 @@ pub mod sim;
 mod test_support;
 mod verilog_name;
 
+// The PODEM unit tests compile `tests/common/mod.rs`, the module the
+// integration tests share, and that file names this crate as `dft_atpg`.
+#[cfg(test)]
+extern crate self as dft_atpg;
+
 #[cfg(test)]
 mod tests {
     #[test]
