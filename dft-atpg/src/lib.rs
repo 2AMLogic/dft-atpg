@@ -5,6 +5,7 @@ pub mod export;
 pub mod fault;
 pub mod sat;
 pub mod scan;
+pub mod sim;
 #[cfg(test)]
 mod test_support;
 mod verilog_name;
