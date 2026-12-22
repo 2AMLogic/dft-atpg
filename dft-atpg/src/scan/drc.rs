@@ -14,8 +14,8 @@ use std::fmt;
 
 use crate::fault::{Driver, ScanCellId};
 
-use super::design::{is_identifier, is_keyword};
 use super::{Design, Reset, SCAN_EN, SCAN_IN, SCAN_OUT};
+use crate::verilog_name::{is_identifier, is_keyword};
 
 /// The largest number of problems a [`Diagnostics`] lists.
 pub const MAX_REPORTED_DIAGNOSTICS: usize = 16;

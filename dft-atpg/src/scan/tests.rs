@@ -9,6 +9,7 @@
 
 use super::*;
 use crate::fault::{Driver, GateId, GateKind, NetId, ScanCellId};
+use crate::verilog_name::{is_identifier, is_keyword, KEYWORDS};
 
 /// A two-valued simulator of a [`Design`]: every net is 0 or 1, and
 /// [`clock`](Simulator::clock) evaluates the combinational logic and
@@ -939,14 +940,14 @@ fn a_net_or_module_named_after_a_verilog_keyword_is_diagnosed() {
 
 #[test]
 fn every_verilog_keyword_is_diagnosed_as_a_net_name() {
-    assert_eq!(design::KEYWORDS.len(), 124);
+    assert_eq!(KEYWORDS.len(), 124);
     assert!(
-        design::KEYWORDS.windows(2).all(|pair| pair[0] < pair[1]),
+        KEYWORDS.windows(2).all(|pair| pair[0] < pair[1]),
         "the keywords are not in ascending order"
     );
-    for keyword in design::KEYWORDS {
-        assert!(design::is_identifier(keyword));
-        assert!(design::is_keyword(keyword));
+    for keyword in KEYWORDS {
+        assert!(is_identifier(keyword));
+        assert!(is_keyword(keyword));
         assert_eq!(
             diagnostics(&named_toggle("toggle", "f", keyword), 1).reported(),
             [Diagnostic::Keyword {
@@ -963,7 +964,7 @@ fn only_a_whole_lowercase_keyword_is_diagnosed() {
     for name in [
         "Wire", "WIRE", "wire_1", "modul", "module_", "alwaysx", "uwire_n", "wi",
     ] {
-        assert!(!design::is_keyword(name), "{name}");
+        assert!(!is_keyword(name), "{name}");
     }
 
     let verilog = stitch(&named_toggle("Wire", "wire", "wire_1"), 1).verilog();

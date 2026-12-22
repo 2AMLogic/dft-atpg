@@ -47,6 +47,7 @@
 mod collapse;
 mod netlist;
 mod primitive;
+pub mod verilog;
 
 pub use collapse::{CollapsedFaults, FaultCoverage, FaultMapping, FaultSite, StuckAtFault};
 pub use netlist::{
@@ -54,3 +55,4 @@ pub use netlist::{
     ScanCellId, Sink, MAX_REPORTED_CYCLE_NETS,
 };
 pub use primitive::{Arity, GateKind};
+pub use verilog::{parse_verilog, VerilogError};
