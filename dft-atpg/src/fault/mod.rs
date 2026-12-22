@@ -12,8 +12,8 @@
 //!   ([`Sink`]). Each is a *fanout branch* of its net: a fault there is seen
 //!   by that reader alone. Two inputs of one gate tied to the same net are
 //!   two pins. [`Netlist::fanout`] lists the pins of a net, and a net with
-//!   one pin still has a stem and a pin; treating the two as one fault site
-//!   is left to the fault universe.
+//!   one pin still has a stem and a pin. [`CollapsedFaults`] enumerates
+//!   both and records their same-polarity equivalence.
 //! - A **scan cell** ([`ScanCellId`]) cuts the graph at a state element. The
 //!   net it drives is a *pseudo-primary input* and the pin it captures is a
 //!   *pseudo-primary output*, with no edge from one to the other.
@@ -25,7 +25,7 @@
 //! invalid connectivity as a [`NetlistError`].
 //!
 //! ```
-//! use dft_atpg::fault::{Driver, GateKind, NetlistBuilder};
+//! use dft_atpg::fault::{CollapsedFaults, Driver, GateKind, NetlistBuilder};
 //!
 //! let mut builder = NetlistBuilder::new();
 //! let (a, b, y) = (builder.net("a"), builder.net("b"), builder.net("y"));
@@ -38,12 +38,17 @@
 //! assert_eq!(netlist.driver(y), Driver::Gate(nand));
 //! assert_eq!(netlist.fanout(a), [netlist.gate(nand).input_pin(0)]);
 //! assert_eq!(netlist.topological_order(), [nand]);
+//!
+//! let faults = CollapsedFaults::new(&netlist);
+//! assert_eq!((faults.raw_count(), faults.collapsed_count()), (12, 3));
 //! # Ok::<(), dft_atpg::fault::NetlistError>(())
 //! ```
 
+mod collapse;
 mod netlist;
 mod primitive;
 
+pub use collapse::{CollapsedFaults, FaultCoverage, FaultMapping, FaultSite, StuckAtFault};
 pub use netlist::{
     Driver, Gate, GateId, NetId, Netlist, NetlistBuilder, NetlistError, Pin, PinId, ScanCell,
     ScanCellId, Sink, MAX_REPORTED_CYCLE_NETS,
