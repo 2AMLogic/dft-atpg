@@ -12,6 +12,8 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-22
 
+- **PR #50**: test: share one truth-table oracle with the PODEM unit tests
+- **Issue #47** (closed): Share one truth-table oracle and circuit set between the PODEM unit tests and the integration tests
 - **PR #49**: test: check ATPG stuck-at claims on fault-injected scan replays in Icarus
 - **PR #46**: feat: generate tests for a whole fault universe with compaction
 - **PR #45**: feat: add CNF fault miters and a SAT fallback to PODEM
