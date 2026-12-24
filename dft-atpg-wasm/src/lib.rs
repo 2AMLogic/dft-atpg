@@ -835,24 +835,8 @@ fn render_combinational_verilog(module: &str, netlist: &Netlist) -> String {
         }
         let lhs = expr_of(gate.output());
         let ins: Vec<String> = gate.inputs().iter().map(|&n| expr_of(n)).collect();
-        let rhs = match gate.kind() {
-            GateKind::Buf => ins[0].clone(),
-            GateKind::Not => format!("~{}", ins[0]),
-            GateKind::And => ins.join(" & "),
-            GateKind::Nand => format!("~({})", ins.join(" & ")),
-            GateKind::Or => ins.join(" | "),
-            GateKind::Nor => format!("~({})", ins.join(" | ")),
-            GateKind::Xor => ins.join(" ^ "),
-            GateKind::Xnor => format!("~({})", ins.join(" ^ ")),
-            GateKind::Mux => format!(
-                "{} ? {} : {}",
-                ins[GateKind::MUX_SELECT],
-                ins[GateKind::MUX_DATA1],
-                ins[GateKind::MUX_DATA0]
-            ),
-            GateKind::Tie0 => "1'b0".to_owned(),
-            GateKind::Tie1 => "1'b1".to_owned(),
-        };
+        let ins: Vec<&str> = ins.iter().map(String::as_str).collect();
+        let rhs = gate.kind().verilog_expression(&ins);
         let _ = writeln!(out, "  assign {lhs} = {rhs};");
     }
 

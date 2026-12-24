@@ -1,4 +1,5 @@
-//! The primitive gate library: kinds, input arity and pin positions.
+//! The primitive gate library: kinds, input arity, pin positions and the
+//! Verilog expression of a gate.
 //!
 //! The Boolean functions are the ordinary ones of switching algebra, stated
 //! here from first principles. Written from scratch for this crate.
@@ -115,6 +116,42 @@ impl GateKind {
             GateKind::Tie0 | GateKind::Tie1 => Arity::Exactly(0),
         }
     }
+
+    /// Returns the IEEE 1364 expression of one gate of this kind over the
+    /// net expressions `inputs`, in pin order, with the operators of clause
+    /// 5.1 of IEEE 1364-2005. [`Nand`](GateKind::Nand),
+    /// [`Nor`](GateKind::Nor) and [`Xnor`](GateKind::Xnor) complement the
+    /// parenthesised expression, and [`Mux`](GateKind::Mux) reads
+    /// `select ? data1 : data0`. Each input is written as it is given, so an
+    /// escaped identifier keeps its trailing space, and a tie ignores
+    /// `inputs`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `inputs` has no entry at a position this kind reads: the
+    /// first for [`Buf`](GateKind::Buf) and [`Not`](GateKind::Not), and all
+    /// three for [`Mux`](GateKind::Mux).
+    pub fn verilog_expression(self, inputs: &[&str]) -> String {
+        let joined = |operator: &str| inputs.join(operator);
+        match self {
+            GateKind::Buf => inputs[0].to_owned(),
+            GateKind::Not => format!("~{}", inputs[0]),
+            GateKind::And => joined(" & "),
+            GateKind::Nand => format!("~({})", joined(" & ")),
+            GateKind::Or => joined(" | "),
+            GateKind::Nor => format!("~({})", joined(" | ")),
+            GateKind::Xor => joined(" ^ "),
+            GateKind::Xnor => format!("~({})", joined(" ^ ")),
+            GateKind::Mux => format!(
+                "{} ? {} : {}",
+                inputs[GateKind::MUX_SELECT],
+                inputs[GateKind::MUX_DATA1],
+                inputs[GateKind::MUX_DATA0]
+            ),
+            GateKind::Tie0 => "1'b0".to_owned(),
+            GateKind::Tie1 => "1'b1".to_owned(),
+        }
+    }
 }
 
 impl fmt::Display for GateKind {
@@ -228,5 +265,56 @@ mod tests {
         assert_eq!(GateKind::MUX_DATA1, 1);
         assert_eq!(GateKind::MUX_SELECT, 2);
         assert_eq!(GateKind::Mux.arity(), Arity::Exactly(3));
+    }
+
+    #[test]
+    fn every_primitive_writes_its_verilog_expression() {
+        // Provenance: original construction. Each expected text follows the
+        // function documented on `GateKind`, written by hand with the
+        // operators of IEEE 1364-2005, clause 5.1.
+        let one = ["a"];
+        let two = ["a", "b"];
+        let mux = ["d0", "d1", "\\sel "];
+        let none: [&str; 0] = [];
+        let documented = [
+            (GateKind::Buf, &one[..], "a"),
+            (GateKind::Not, &one[..], "~a"),
+            (GateKind::And, &two[..], "a & b"),
+            (GateKind::Nand, &two[..], "~(a & b)"),
+            (GateKind::Or, &two[..], "a | b"),
+            (GateKind::Nor, &two[..], "~(a | b)"),
+            (GateKind::Xor, &two[..], "a ^ b"),
+            (GateKind::Xnor, &two[..], "~(a ^ b)"),
+            (GateKind::Mux, &mux[..], "\\sel  ? d1 : d0"),
+            (GateKind::Tie0, &none[..], "1'b0"),
+            (GateKind::Tie1, &none[..], "1'b1"),
+        ];
+        assert_eq!(
+            documented.map(|(kind, _, _)| kind),
+            GateKind::ALL,
+            "the table must cover every primitive once, in order"
+        );
+        for (kind, inputs, expected) in documented {
+            assert_eq!(kind.verilog_expression(inputs), expected, "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_verilog_expression_joins_every_input() {
+        // Provenance: original construction. Three inputs to each kind that
+        // takes two or more, written by hand as one chain with no inner
+        // parentheses.
+        let inputs = ["a", "b", "c"];
+        let documented = [
+            (GateKind::And, "a & b & c"),
+            (GateKind::Nand, "~(a & b & c)"),
+            (GateKind::Or, "a | b | c"),
+            (GateKind::Nor, "~(a | b | c)"),
+            (GateKind::Xor, "a ^ b ^ c"),
+            (GateKind::Xnor, "~(a ^ b ^ c)"),
+        ];
+        for (kind, expected) in documented {
+            assert_eq!(kind.verilog_expression(&inputs), expected, "{kind}");
+        }
     }
 }
