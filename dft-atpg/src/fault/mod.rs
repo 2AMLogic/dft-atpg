@@ -1,5 +1,5 @@
-//! The structural netlist single-stuck-at fault analysis and simulation
-//! share.
+//! The structural netlist that the stuck-at and transition fault analyses
+//! and simulations share.
 //!
 //! A [`Netlist`] is a directed acyclic graph of primitive gates
 //! ([`GateKind`]) joined by nets:
@@ -24,6 +24,9 @@
 //! sink. A [`NetlistBuilder`] accepts declarations in any order and reports
 //! invalid connectivity as a [`NetlistError`].
 //!
+//! The same sites also carry [`TransitionFault`]s, slow to rise or to
+//! fall, which two-frame simulation detects; see [`transition_faults`].
+//!
 //! ```
 //! use dft_atpg::fault::{CollapsedFaults, Driver, GateKind, NetlistBuilder};
 //!
@@ -47,6 +50,7 @@
 mod collapse;
 mod netlist;
 mod primitive;
+mod transition;
 pub mod verilog;
 
 pub use collapse::{CollapsedFaults, FaultCoverage, FaultMapping, FaultSite, StuckAtFault};
@@ -55,4 +59,5 @@ pub use netlist::{
     ScanCellId, Sink, MAX_REPORTED_CYCLE_NETS,
 };
 pub use primitive::{Arity, GateKind};
+pub use transition::{transition_faults, Transition, TransitionFault};
 pub use verilog::{parse_verilog, VerilogError};

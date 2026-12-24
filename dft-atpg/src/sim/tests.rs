@@ -1030,3 +1030,43 @@ fn a_netlist_without_gates_still_compares_faults_on_observation_pins() {
         .collect::<Vec<Pattern>>();
     check_against_scalar("wires only", &netlist, &patterns);
 }
+
+#[test]
+fn good_values_expose_the_good_circuit_of_the_last_batch() {
+    /// The word of the bits of lane 0, 1, and so on; a lane past 63 or an
+    /// unknown bit is X.
+    fn word_of(bits: impl IntoIterator<Item = Bit>) -> Logic {
+        bits.into_iter()
+            .take(64)
+            .enumerate()
+            .fold(Logic::UNKNOWN, |word, (lane, bit)| Logic {
+                known: word.known | (u64::from(bit != Bit::X) << lane),
+                value: word.value | (u64::from(bit == Bit::T) << lane),
+            })
+    }
+
+    for (name, netlist) in fixtures() {
+        let faults = raw_faults(&netlist);
+        let patterns = random_patterns(&netlist, 13, 70, true);
+        let nets: Vec<Vec<Bit>> = patterns
+            .iter()
+            .map(|pattern| scalar_values(&netlist, &bits(pattern), None))
+            .collect();
+        let mut simulator = FaultSimulator::with_faults(&netlist, faults);
+        assert!(
+            simulator
+                .good_values()
+                .iter()
+                .all(|word| *word == Logic::UNKNOWN),
+            "{name}: every net is X before the first batch"
+        );
+        for (batch, chunk) in patterns.chunks(64).enumerate() {
+            simulator.simulate(chunk).unwrap();
+            let observed: Vec<Logic> = simulator.good_values().to_vec();
+            let expected: Vec<Logic> = (0..netlist.num_nets())
+                .map(|net| word_of(nets[batch * 64..].iter().map(|values| values[net])))
+                .collect();
+            assert_eq!(observed, expected, "{name}: batch {batch}");
+        }
+    }
+}
