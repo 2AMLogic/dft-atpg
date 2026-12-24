@@ -10,6 +10,19 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-24
+
+- **PR #63**: refactor: give Flow a compaction switch and drop the wasm workbench's copy of the ATPG flow
+- **PR #62**: simplify: share one GateKind-to-Verilog expression writer between the scan and wasm netlist outputs
+- **PR #59**: fix: find wasm flip-flops with the core Verilog lexer (non-ASCII comments no longer break sequential modules)
+- **PR #58**: fix: escape keyword-named nets in the combinational wasm output
+- **PR #56**: feat: add transition faults and launch-on-capture two-frame fault simulation
+- **Issue #60** (closed): simplify: replace the wasm workbench's copy of the ATPG flow with a Flow compaction switch
+- **Issue #61** (closed): simplify: share one GateKind-to-Verilog expression writer between the scan and wasm netlist outputs
+- **Issue #57** (closed): Replace the wasm crate's Verilog tokenizer with the core lexer (fixes non-ASCII comments breaking sequential modules)
+- **Issue #55** (closed): Replace the wasm crate's copy of the Verilog identifier rule with the core's (fixes unescaped keyword names)
+- **Issue #53** (closed): Add transition faults and launch-on-capture two-frame fault simulation
+
 ### 2026-12-22
 
 - **PR #50**: test: share one truth-table oracle with the PODEM unit tests
