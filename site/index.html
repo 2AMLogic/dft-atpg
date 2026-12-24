@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>dft-atpg · Scan DRC, Chain Stitching &amp; PODEM/SAT ATPG in WebAssembly · 2AM Logic</title>
+  <meta name="description" content="Interactive browser workbench for dft-atpg: clean-room MIT Rust scan DRC, balanced full-scan chain stitching, 64-way bit-parallel fault simulation, PODEM + CDCL-SAT stuck-at ATPG, and self-checking IEEE 1364 Verilog testbenches.">
+  <meta name="theme-color" content="#0b0e13">
+  <meta property="og:title" content="dft-atpg · Rust Scan Insertion &amp; PODEM/CDCL-SAT ATPG Workbench">
+  <meta property="og:description" content="Run scan DRC, balanced full-scan chain stitching, equivalence/dominance fault collapse, 64-pattern bit-parallel simulation, and PODEM + CDCL-SAT ATPG directly in WebAssembly.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://dft-atpg.2amlogic.com/">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <div class="page-shell">
+    <header class="topbar">
+      <div class="brand-lockup">
+        <a href="https://2amlogic.com" class="wordmark" aria-label="2AM Logic home">2AM LOGIC</a>
+        <a href="https://2amlogic.com" class="domain-link">2amlogic.com</a>
+        <span class="brand-sep">/</span>
+        <span class="artifact-tag">dft-atpg</span>
+      </div>
+
+      <div class="topbar-meta">
+        <span id="wasm-status-pill" class="status-pill status-loading">WASM · LOADING</span>
+        <span class="spec-badge">MIT · 0 EXTERNAL CRATES</span>
+        <a href="https://github.com/2AMLogic/dft-atpg" class="repo-link" rel="noopener" target="_blank">
+          <span>2AMLogic/dft-atpg</span>
+          <span aria-hidden="true">&#8599;</span>
+        </a>
+      </div>
+    </header>
+
+    <section class="hero">
+      <div class="hero-copy">
+        <p class="eyebrow">STRUCTURAL SILICON TEST · IN-BROWSER WASI ENGINE</p>
+        <h1>Scan DRC, balanced chain stitching, and PODEM + CDCL-SAT stuck-at ATPG in pure-std Rust.</h1>
+        <p class="hero-lede">
+          We built <code>dft-atpg</code> from published algorithms and IEEE 1364 specifications with zero third-party crate dependencies.
+          The full Rust engine runs locally inside this page as a <code>wasm32-wasip1</code> Web Worker: parse mapped structural Verilog, check clock and reset controllability, stitch balanced muxed-D scan chains, collapse equivalent and dominated stuck-at faults, prove untestable reconvergent faults redundant via a cone-local CDCL-SAT miter, compact patterns with a 64-way bit-parallel simulator, and export a self-checking Verilog replay testbench.
+        </p>
+      </div>
+
+      <div class="owl-sign" aria-hidden="true">
+        <svg viewBox="0 0 180 180" class="owl-svg" role="presentation">
+          <defs>
+            <filter id="glow-cyan" x="-40%" y="-40%" width="180%" height="180%">
+              <feGaussianBlur stdDeviation="3.2" result="b1"/>
+              <feGaussianBlur stdDeviation="8" result="b2"/>
+              <feMerge>
+                <feMergeNode in="b2"/>
+                <feMergeNode in="b1"/>
+                <feMergeNode in="SourceGraphic"/>
+              </feMerge>
+            </filter>
+            <filter id="glow-orange" x="-40%" y="-40%" width="180%" height="180%">
+              <feGaussianBlur stdDeviation="2.8" result="b1"/>
+              <feGaussianBlur stdDeviation="7" result="b2"/>
+              <feMerge>
+                <feMergeNode in="b2"/>
+                <feMergeNode in="b1"/>
+                <feMergeNode in="SourceGraphic"/>
+              </feMerge>
+            </filter>
+            <filter id="glow-eye" x="-60%" y="-60%" width="220%" height="220%">
+              <feGaussianBlur stdDeviation="3.6" result="b1"/>
+              <feMerge>
+                <feMergeNode in="b1"/>
+                <feMergeNode in="SourceGraphic"/>
+              </feMerge>
+            </filter>
+          </defs>
+          <!-- Cyan outer head & horned ear tufts -->
+          <path d="M 38 66 L 26 28 L 62 46 Q 90 38 118 46 L 154 28 L 142 66 C 154 96 146 136 116 152 Q 90 164 64 152 C 34 136 26 96 38 66 Z"
+                fill="none" stroke="#3ee0e8" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow-cyan)"/>
+          <!-- Orange brow, eye rings, beak, and whisker strokes -->
+          <circle cx="66" cy="92" r="20" fill="none" stroke="#ffa028" stroke-width="3.8" filter="url(#glow-orange)"/>
+          <circle cx="114" cy="92" r="20" fill="none" stroke="#ffa028" stroke-width="3.8" filter="url(#glow-orange)"/>
+          <path d="M 50 70 Q 68 62 84 76 M 130 70 Q 112 62 96 76"
+                fill="none" stroke="#ffa028" stroke-width="3.4" stroke-linecap="round" filter="url(#glow-orange)"/>
+          <path d="M 83 108 L 90 126 L 97 108 Z"
+                fill="none" stroke="#ffa028" stroke-width="3.4" stroke-linejoin="round" filter="url(#glow-orange)"/>
+          <path d="M 56 130 Q 72 138 82 134 M 124 130 Q 108 138 98 134"
+                fill="none" stroke="#ffa028" stroke-width="3" stroke-linecap="round" filter="url(#glow-orange)"/>
+          <!-- Red-orange neon eyes with hard-step blink -->
+          <g class="owl-eyes" filter="url(#glow-eye)">
+            <circle cx="66" cy="92" r="7.5" fill="#ff4d4d"/>
+            <circle cx="114" cy="92" r="7.5" fill="#ff4d4d"/>
+            <circle cx="64" cy="90" r="2.2" fill="#ffd2c2"/>
+            <circle cx="112" cy="90" r="2.2" fill="#ffd2c2"/>
+          </g>
+        </svg>
+      </div>
+    </section>
+
+    <!-- Preset & Control Bar -->
+    <section class="control-deck" aria-label="Workbench controls">
+      <div class="preset-strip" id="preset-strip" role="tablist" aria-label="Circuit presets">
+        <!-- Populated and wired by workbench.js (with static default cards for instant paint) -->
+        <button type="button" class="preset-card active" data-preset="reg_alu4">
+          <span class="preset-num">01 · FULL SCAN</span>
+          <span class="preset-title">4-Bit Registered ALU</span>
+          <span class="preset-sub">4 SDFFs · Balanced chains · 100% stuck-at</span>
+        </button>
+        <button type="button" class="preset-card" data-preset="reconvergent_hazard">
+          <span class="preset-num">02 · SAT REDUNDANCY</span>
+          <span class="preset-title">Reconvergent Hazard Mux</span>
+          <span class="preset-sub">CDCL-SAT proves 2 consensus SA0 untestable</span>
+        </button>
+        <button type="button" class="preset-card" data-preset="prio_arbiter4">
+          <span class="preset-num">03 · COMPACTION</span>
+          <span class="preset-title">4-Way Priority Arbiter</span>
+          <span class="preset-sub">Dynamic + reverse fault-drop compaction</span>
+        </button>
+        <button type="button" class="preset-card" data-preset="scan_drc_violation">
+          <span class="preset-num">04 · DRC GUARD</span>
+          <span class="preset-title">Scan DRC Violation Fixture</span>
+          <span class="preset-sub">Gated clock + async reset caught pre-stitch</span>
+        </button>
+      </div>
+
+      <div class="instrument-controls">
+        <div class="control-group">
+          <span class="control-label">SCAN CHAINS</span>
+          <div class="segmented" id="chain-selector" role="group" aria-label="Scan chain count">
+            <button type="button" class="seg-btn" data-chains="1">1</button>
+            <button type="button" class="seg-btn active" data-chains="2">2</button>
+            <button type="button" class="seg-btn" data-chains="4">4</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <span class="control-label">COMPACTION</span>
+          <button type="button" id="compact-toggle" class="toggle-btn active" aria-pressed="true">
+            <span class="toggle-dot"></span>
+            <span id="compact-label">ON (Dynamic + Reverse)</span>
+          </button>
+        </div>
+
+        <div class="control-actions">
+          <button type="button" id="reset-btn" class="btn-ghost" title="Restore active preset source">Reset Source</button>
+          <button type="button" id="run-btn" class="btn-primary">
+            <span>Run Scan + ATPG in WASM</span>
+            <kbd class="shortcut-hint">&#8984;&#9166;</kbd>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Error / Parse Banner (hidden when clean) -->
+    <div id="error-banner" class="alert-banner hidden" role="alert">
+      <div class="alert-title" id="error-title">VERILOG PARSE ERROR</div>
+      <pre class="alert-body" id="error-body"></pre>
+    </div>
+
+    <!-- Main Workbench Grid -->
+    <main class="workbench-grid">
+      <!-- Left Column: Verilog Source + Scan DRC & Balanced Chain Map -->
+      <section class="panel editor-panel" aria-labelledby="editor-heading">
+        <div class="panel-header">
+          <div>
+            <span class="panel-kicker">INPUT NETLIST</span>
+            <h2 id="editor-heading">Mapped Structural Verilog</h2>
+          </div>
+          <div class="panel-meta">
+            <span id="module-badge" class="mono-pill">module: reg_alu4</span>
+            <span id="netlist-dims" class="dim-text">0 gates · 0 nets</span>
+          </div>
+        </div>
+
+        <div class="preset-note" id="preset-description">
+          4-bit registered ripple-add / bitwise-XOR accumulator with synchronous active-high reset (SDFF). Select 1, 2, or 4 scan chains to re-stitch balanced muxed-D scan chains and regenerate the IEEE 1364 scan replay testbench.
+        </div>
+
+        <div class="editor-frame">
+          <div class="line-gutter" id="line-gutter" aria-hidden="true">1</div>
+          <textarea id="verilog-editor" class="verilog-textarea" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Mapped structural Verilog source"></textarea>
+        </div>
+
+        <div class="editor-footer">
+          <span>Primitives: <code>AND NAND OR NOR XOR XNOR MUX BUF NOT TIE0 TIE1</code> · Flip-flops: <code>DFF SDFF SDFF1 DFFR DFFS DFF_N</code> · <code>DFT_SCAN</code></span>
+        </div>
+
+        <!-- Scan DRC & Balanced Chain Topology -->
+        <div class="subpanel drc-panel" id="drc-panel">
+          <div class="subpanel-header">
+            <div class="subpanel-title-group">
+              <span class="panel-kicker">SCAN INSERTION</span>
+              <h3>Scan DRC &amp; Balanced Chain Topology</h3>
+            </div>
+            <span id="drc-status-badge" class="verdict-badge verdict-pass">DRC PASS</span>
+          </div>
+          <div id="drc-content" class="drc-content"></div>
+        </div>
+      </section>
+
+      <!-- Right Column: Telemetry + Fault-Drop SVG + Pattern Bit-Matrix -->
+      <section class="panel results-panel" aria-labelledby="telemetry-heading">
+        <div class="panel-header">
+          <div>
+            <span class="panel-kicker">ATPG TELEMETRY</span>
+            <h2 id="telemetry-heading">Collapsed Stuck-At Coverage &amp; Vectors</h2>
+          </div>
+          <div class="panel-meta">
+            <span id="solve-timing" class="mono-pill">WASM: -- ms</span>
+          </div>
+        </div>
+
+        <!-- 6-Tile Spec-Sheet Readout -->
+        <div class="metrics-grid" id="metrics-grid">
+          <div class="metric-card metric-primary">
+            <span class="metric-label">FAULT COVERAGE</span>
+            <span class="metric-value accent-cyan" id="m-coverage">--%</span>
+            <span class="metric-sub" id="m-efficiency">Test efficiency: --%</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">COLLAPSED / RAW</span>
+            <span class="metric-value" id="m-universe">-- / --</span>
+            <span class="metric-sub" id="m-collapse-ratio">Equiv + dom collapse</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">DETECTED</span>
+            <span class="metric-value accent-cyan" id="m-detected">--</span>
+            <span class="metric-sub" id="m-raw-inferred">-- raw faults covered</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">PROVEN REDUNDANT</span>
+            <span class="metric-value accent-orange" id="m-redundant">--</span>
+            <span class="metric-sub" id="m-sat-stats">CDCL-SAT fallbacks: --</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">ABORTED</span>
+            <span class="metric-value" id="m-aborted">0</span>
+            <span class="metric-sub" id="m-targets">Targets queried: --</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">TEST PATTERNS</span>
+            <span class="metric-value accent-orange" id="m-patterns">--</span>
+            <span class="metric-sub" id="m-compaction-delta">64-way bit-parallel sim</span>
+          </div>
+        </div>
+
+        <!-- SVG Fault-Coverage Progression Curve -->
+        <div class="viz-block">
+          <div class="viz-header">
+            <div>
+              <span class="panel-kicker">64-PATTERN BIT-PARALLEL FAULT DROP</span>
+              <h3>Cumulative Stuck-At Coverage Curve</h3>
+            </div>
+            <span class="viz-legend">
+              <span class="legend-item"><i class="swatch swatch-cyan"></i>Cumulative %</span>
+              <span class="legend-item"><i class="swatch swatch-orange"></i>Newly dropped / pattern</span>
+            </span>
+          </div>
+          <div id="coverage-chart-wrap" class="svg-chart-wrap"></div>
+        </div>
+
+        <!-- Scan-Chain / Primary-Input Pattern Bit-Matrix Visualizer -->
+        <div class="viz-block">
+          <div class="viz-header">
+            <div>
+              <span class="panel-kicker">STIMULUS &amp; SCAN LOAD VECTORS</span>
+              <h3>Scan-Chain &amp; Primary-Input Bit Matrix</h3>
+            </div>
+            <span class="viz-legend">
+              <span class="legend-item"><i class="swatch swatch-orange"></i>PI = 1</span>
+              <span class="legend-item"><i class="swatch swatch-cyan"></i>Scan Load = 1</span>
+              <span class="legend-item"><i class="swatch swatch-dark"></i>0</span>
+            </span>
+          </div>
+          <p class="viz-hint" id="matrix-hint">Click any pattern row to filter the collapsed fault table to the faults first dropped by that vector.</p>
+          <div id="bit-matrix-wrap" class="bit-matrix-wrap"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Inspector: Interactive Collapsed Fault Table & Hardware Output Tabs -->
+    <section class="inspector-grid">
+      <!-- Collapsed Fault Universe Table -->
+      <div class="panel fault-panel" aria-labelledby="fault-table-heading">
+        <div class="panel-header">
+          <div>
+            <span class="panel-kicker">EQUIVALENCE &amp; DOMINANCE REPRESENTATIVES</span>
+            <h2 id="fault-table-heading">Collapsed Stuck-At Fault Universe</h2>
+          </div>
+          <span id="fault-count-label" class="mono-pill">0 representatives</span>
+        </div>
+
+        <div class="fault-toolbar">
+          <div class="filter-pills" id="fault-filter-pills" role="group" aria-label="Filter faults by verdict">
+            <button type="button" class="pill-btn active" data-status="ALL">All</button>
+            <button type="button" class="pill-btn" data-status="DETECTED">Detected</button>
+            <button type="button" class="pill-btn" data-status="REDUNDANT">Redundant (UNSAT)</button>
+            <button type="button" class="pill-btn" data-status="ABORTED">Aborted</button>
+          </div>
+          <div class="fault-search-group">
+            <button type="button" id="clear-pattern-filter" class="pattern-filter-chip hidden"></button>
+            <input type="search" id="fault-search" class="search-input" placeholder="Filter by net, gate, pin, SA0/SA1..." aria-label="Filter fault sites">
+          </div>
+        </div>
+
+        <div class="fault-table-scroll">
+          <table class="fault-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Fault Site / Pin</th>
+                <th>Pol</th>
+                <th>Class</th>
+                <th>Verdict</th>
+                <th>Detector</th>
+              </tr>
+            </thead>
+            <tbody id="fault-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Generated Hardware Artifacts: Stitched Scan Netlist & Self-Checking Replay Testbench -->
+      <div class="panel artifact-panel" aria-labelledby="artifacts-heading">
+        <div class="panel-header">
+          <div>
+            <span class="panel-kicker">EXPORTED IEEE 1364 ARTIFACTS</span>
+            <h2 id="artifacts-heading">Stitched Netlist &amp; Self-Checking Testbench</h2>
+          </div>
+          <div class="artifact-actions">
+            <button type="button" id="copy-artifact-btn" class="btn-ghost btn-sm">Copy</button>
+            <button type="button" id="download-artifact-btn" class="btn-ghost btn-sm">Download</button>
+          </div>
+        </div>
+
+        <div class="artifact-tabs" role="tablist" aria-label="Generated hardware files">
+          <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="stitched">
+            Stitched Scan Netlist
+          </button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="testbench">
+            Self-Checking Verilog Testbench
+          </button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="chainmap">
+            Chain Map &amp; Report JSON
+          </button>
+        </div>
+
+        <div class="code-meta-bar" id="artifact-meta-bar">
+          Run locally with Icarus Verilog: <code>iverilog -o replay stitched.v replay_tb.v &amp;&amp; vvp -N replay</code>
+        </div>
+
+        <pre class="artifact-code"><code id="artifact-code-view"></code></pre>
+      </div>
+    </section>
+
+    <!-- Honest Engineering Capabilities & Architecture Summary -->
+    <section class="arch-section" aria-labelledby="arch-heading">
+      <div class="arch-header">
+        <span class="panel-kicker">ENGINE ARCHITECTURE · WHAT RUNS TODAY</span>
+        <h2 id="arch-heading">Inside <code>dft-atpg</code></h2>
+      </div>
+      <div class="arch-cards">
+        <article class="arch-card">
+          <h3>01 · Mapped Verilog &amp; Fault Collapse</h3>
+          <p>
+            Reads IEEE 1364 structural modules (Yosys <code>write_verilog -noattr -noexpr</code> cells, vectors, part-selects, concatenations, constants, and flip-flop cuts) into a levelized DAG, then applies structural fault equivalence and gate-pin dominance collapse across stems and fanout branches.
+          </p>
+        </article>
+        <article class="arch-card">
+          <h3>02 · 64-Way Bit-Parallel Fault Simulator</h3>
+          <p>
+            Packs 64 three-valued (<code>0 / 1 / X</code>) patterns per 64-bit word pair, evaluates the good circuit once in topological order, and propagates each active fault only through its downstream event cone with definite-detection fault dropping.
+          </p>
+        </article>
+        <article class="arch-card">
+          <h3>03 · PODEM + Cone-Local CDCL-SAT</h3>
+          <p>
+            SCOAP controllability and observability guide 5-valued PODEM backtracing first, leaving unassigned inputs as <code>X</code> cubes for dynamic merging. Any unresolved or untestable target goes to a cone-local CNF fault miter solved by an internal CDCL solver, proving redundant logic <code>UNSAT</code> instead of guessing.
+          </p>
+        </article>
+        <article class="arch-card">
+          <h3>04 · Scan DRC, Stitching &amp; Replay</h3>
+          <p>
+            Checks single-domain primary-input clock controllability and synchronous reset rules, inserts muxed-D scan cells balanced into <code>⌈n/N⌉</code> and <code>⌊n/N⌋</code> chains, and emits self-checking IEEE 1364 Verilog testbenches verified against fault-injected gate simulation. Launch-on-capture transition-delay ATPG and IEEE 1450 STIL export are next on the roadmap.
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <footer class="site-footer">
+      <div class="footer-left">
+        <a href="https://2amlogic.com" class="wordmark wordmark-sm">2AM LOGIC</a>
+        <span class="footer-note">Clean-room MIT silicon test &amp; verification tooling in Rust.</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://2amlogic.com">2amlogic.com</a>
+        <a href="https://github.com/2AMLogic/dft-atpg" rel="noopener" target="_blank">GitHub</a>
+        <a href="https://github.com/2AMLogic/dft-atpg/blob/main/ROADMAP.md" rel="noopener" target="_blank">Roadmap</a>
+        <a href="https://github.com/2AMLogic/dft-atpg/blob/main/LICENSE" rel="noopener" target="_blank">MIT License</a>
+      </div>
+    </footer>
+  </div>
+
+  <script src="/assets/workbench.js" defer></script>
+</body>
+</html>

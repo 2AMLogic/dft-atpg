@@ -1,0 +1,13 @@
+[package]
+name = "dft-atpg-wasm"
+description = "Pure-std WebAssembly (wasm32-wasip1) workbench harness for dft-atpg."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+dft-atpg = { path = "../dft-atpg" }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["dft-atpg"]
+members = ["dft-atpg", "dft-atpg-wasm"]
 
 [workspace.package]
 version = "0.0.0"

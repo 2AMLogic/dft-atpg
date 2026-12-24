@@ -2,6 +2,10 @@
 target/
 *.rs.bk
 
+# Demo site build output (staged by scripts/build-site.sh; never commit compiled .wasm)
+site/dist/
+site/**/*.wasm
+
 # Python (oracle harnesses, benches)
 .venv/
 __pycache__/
