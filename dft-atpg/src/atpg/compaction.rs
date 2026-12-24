@@ -148,6 +148,21 @@ impl Cubes {
         self.cubes.len() - 1
     }
 
+    /// Adds `cube` as a cube of its own, completed by `fill` at once: it
+    /// merges into no open cube and no later test merges into it. Returns
+    /// the index of the cube.
+    pub(super) fn add_complete(&mut self, cube: Pattern, fill: Fill) -> usize {
+        let index = self.cubes.len();
+        self.cubes.push(complete(&cube, fill, index));
+        index
+    }
+
+    /// Removes the cube that was added last, which must not be the open
+    /// one.
+    pub(super) fn pop(&mut self) {
+        self.cubes.pop();
+    }
+
     /// Returns every cube completed by `fill`, in order.
     pub(super) fn finish(self, fill: Fill) -> Vec<Pattern> {
         self.cubes

@@ -20,7 +20,7 @@ use dft_atpg::atpg::{
     TestSet,
 };
 use dft_atpg::fault::{
-    CollapsedFaults, FaultSite, GateKind, Netlist, NetlistBuilder, StuckAtFault,
+    CollapsedFaults, Driver, FaultSite, GateKind, Netlist, NetlistBuilder, StuckAtFault,
 };
 use dft_atpg::sat::{Limits as Budget, ResourceLimit};
 use dft_atpg::sim::{FaultSimulator, Pattern, SimulationError, Tri};
@@ -87,6 +87,18 @@ fn representatives(netlist: &Netlist) -> BTreeSet<StuckAtFault> {
 /// The representative that stands for `fault`.
 fn stands_for(netlist: &Netlist, fault: StuckAtFault) -> StuckAtFault {
     CollapsedFaults::new(netlist).mapping(fault).representative
+}
+
+/// The representative that stands for the fault at input `position` of
+/// the gate that drives the net called `name`.
+fn input_of(netlist: &Netlist, name: &str, position: usize, stuck_at: bool) -> StuckAtFault {
+    let Driver::Gate(gate) = netlist.driver(net(netlist, name)) else {
+        panic!("no gate drives `{name}`");
+    };
+    stands_for(
+        netlist,
+        FaultSite::Pin(netlist.gate(gate).input_pin(position)).stuck_at(stuck_at),
+    )
 }
 
 /// The representatives whose status in `test_set` satisfies `is`.
@@ -935,5 +947,285 @@ fn faults_an_earlier_pattern_detects_are_not_targeted_again() {
         detected_by(&netlist, test_set.patterns()),
         testable,
         "the final patterns detect exactly the testable representatives"
+    );
+}
+
+#[test]
+fn without_compaction_each_test_is_its_own_pattern_completed_by_the_fill() {
+    // Two inverters. In representative order the targets are the faults
+    // of `y`, then those of `z`, stuck at 0 first, and each cube needs
+    // its own input alone: `0X`, `1X`, `X0` and `X1`. Completed as it
+    // comes, `0X` is `00`, which detects `z` stuck at 0 as well, so `z`
+    // stuck at 0 is never asked about. Three targets make three patterns.
+    // The compacted run keeps `0X` open, is asked for `z` stuck at 0 too,
+    // merges that `X0` into `1X` as `10`, and finishes with two.
+    let netlist = inverters();
+    let stuck_at = |name: &str, stuck_at: bool| {
+        stands_for(
+            &netlist,
+            FaultSite::Stem(net(&netlist, name)).stuck_at(stuck_at),
+        )
+    };
+    let (y0, z0) = (stuck_at("y", false), stuck_at("z", false));
+    assert_eq!(
+        detected_by(&netlist, &[pattern("00")]),
+        BTreeSet::from([y0, z0])
+    );
+    let test_set = Flow::new(&netlist).fill(Fill::Zero).compaction(false).run();
+    assert_eq!(
+        test_set.patterns(),
+        [pattern("00"), pattern("10"), pattern("01")]
+    );
+    assert_eq!(
+        test_set.counters(),
+        Counters {
+            targets: 3,
+            cubes: 3,
+            generator: dft_atpg::atpg::Statistics::default(),
+        }
+    );
+    assert_eq!(test_set.statuses(), [Status::Detected; 4]);
+    assert_eq!(
+        detected_by(&netlist, test_set.patterns()),
+        representatives(&netlist)
+    );
+    assert_eq!(
+        Flow::new(&netlist).fill(Fill::Zero).run().patterns(),
+        [pattern("10"), pattern("01")]
+    );
+
+    // Two inputs wired to two outputs: `1X`, `0X`, `X1`, `X0`, in that
+    // order. Read as 0, `1X` is `10`, which detects `b` stuck at 1 as
+    // well, so the last target is detected before its turn; `0X` is `00`
+    // and `X1` is `01`. The completed pattern is what gets simulated:
+    // SplitMix64 reads 1 from seed 0, 1 from seed 1 and 0 from seed 2, so
+    // with `Random(0)` the cubes are `11`, `01` and `00`. The first
+    // detects `b` stuck at 0 instead, so `X1` is the target detected
+    // before its turn and `X0` the one with a cube of its own.
+    let netlist = wires();
+    let fault = |name: &str, stuck_at: bool| {
+        stands_for(
+            &netlist,
+            FaultSite::Stem(net(&netlist, name)).stuck_at(stuck_at),
+        )
+    };
+    let (a0, b0, b1) = (fault("a", false), fault("b", false), fault("b", true));
+    assert_eq!(
+        detected_by(&netlist, &[pattern("10")]),
+        BTreeSet::from([a0, b1])
+    );
+    assert_eq!(
+        detected_by(&netlist, &[pattern("11")]),
+        BTreeSet::from([a0, b0])
+    );
+    let test_set = Flow::new(&netlist).fill(Fill::Zero).compaction(false).run();
+    assert_eq!(
+        test_set.patterns(),
+        [pattern("10"), pattern("00"), pattern("01")]
+    );
+    assert_eq!(
+        (test_set.counters().targets, test_set.counters().cubes),
+        (3, 3)
+    );
+    assert_eq!(test_set.statuses(), [Status::Detected; 4]);
+    let test_set = Flow::new(&netlist)
+        .fill(Fill::Random(0))
+        .compaction(false)
+        .run();
+    assert_eq!(
+        test_set.patterns(),
+        [pattern("11"), pattern("01"), pattern("00")]
+    );
+    assert_eq!(
+        (test_set.counters().targets, test_set.counters().cubes),
+        (3, 3)
+    );
+    assert_eq!(test_set.statuses(), [Status::Detected; 4]);
+}
+
+#[test]
+fn without_compaction_no_pattern_is_dropped() {
+    // `y = ab + a'c + bc`. In representative order the targets are the
+    // stem faults of `a`, `b` and `c`, stuck at 0 first, then the input
+    // pins of the three product gates stuck at 1, then the inputs of `y`
+    // stuck at 0.
+    let netlist = consensus();
+    let stuck_at = |name: &str, stuck_at: bool| {
+        stands_for(
+            &netlist,
+            FaultSite::Stem(net(&netlist, name)).stuck_at(stuck_at),
+        )
+    };
+    let (a0, a1) = (stuck_at("a", false), stuck_at("a", true));
+    let (b0, b1) = (stuck_at("b", false), stuck_at("b", true));
+    let (c0, c1) = (stuck_at("c", false), stuck_at("c", true));
+    let (t1a1, t1b1) = (
+        input_of(&netlist, "t1", 0, true),
+        input_of(&netlist, "t1", 1, true),
+    );
+    let (t2na1, t2c1) = (
+        input_of(&netlist, "t2", 0, true),
+        input_of(&netlist, "t2", 1, true),
+    );
+    let (t3b1, t3c1) = (
+        input_of(&netlist, "t3", 0, true),
+        input_of(&netlist, "t3", 1, true),
+    );
+    let (yt1_0, yt2_0, yt3_0) = (
+        input_of(&netlist, "y", 0, false),
+        input_of(&netlist, "y", 1, false),
+        input_of(&netlist, "y", 2, false),
+    );
+    // `110` detects `a` stuck at 0, `b` stuck at 0 and the `t1` input of
+    // `y` stuck at 0. `010` detects `a` stuck at 1, `c` stuck at 1 and,
+    // with the gate reading 1 on that input, the `a` input of `t1` and
+    // the `c` inputs of `t2` and `t3` stuck at 1. `100` detects `b` stuck
+    // at 1 and the `b` input of `t1` stuck at 1. `001` detects `a` stuck
+    // at 1, `c` stuck at 0 and the `t2` input of `y` stuck at 0. `101`
+    // detects `a` stuck at 0, `b` stuck at 1 and the `na` input of `t2`
+    // and the `b` inputs of `t1` and `t3` stuck at 1.
+    let patterns = [
+        pattern("110"),
+        pattern("010"),
+        pattern("100"),
+        pattern("001"),
+        pattern("101"),
+    ];
+    let detected = [
+        BTreeSet::from([a0, b0, yt1_0]),
+        BTreeSet::from([a1, c1, t1a1, t2c1, t3c1]),
+        BTreeSet::from([b1, t1b1]),
+        BTreeSet::from([a1, c0, yt2_0]),
+        BTreeSet::from([a0, b1, t1b1, t2na1, t3b1]),
+    ];
+    for (pattern, detected) in patterns.iter().zip(&detected) {
+        assert_eq!(
+            &detected_by(&netlist, std::slice::from_ref(pattern)),
+            detected
+        );
+    }
+
+    // So `a` stuck at 0, `a` stuck at 1, `b` stuck at 1, `c` stuck at 0
+    // and the `na` input of `t2` stuck at 1 are asked, and every other
+    // target has been detected or is the `t3` input of `y` stuck at 0,
+    // the consensus term, which has no test. Six targets, five tests,
+    // and no test holds an X.
+    let counters = Counters {
+        targets: 6,
+        cubes: 5,
+        generator: dft_atpg::atpg::Statistics {
+            sat_fallbacks: 1,
+            sat_detected: 0,
+        },
+    };
+    // Both runs hold the same five cubes. The compacted run replays them
+    // in reverse order and leaves `100` out, since `101` detects both
+    // its faults again. Without compaction every pattern stays.
+    let on = Flow::new(&netlist).fill(Fill::Zero).run();
+    let off = Flow::new(&netlist).fill(Fill::Zero).compaction(false).run();
+    assert_eq!(on.counters(), counters);
+    assert_eq!(off.counters(), counters);
+    assert_eq!(
+        on.patterns(),
+        [
+            pattern("110"),
+            pattern("010"),
+            pattern("001"),
+            pattern("101")
+        ]
+    );
+    assert_eq!(off.patterns(), patterns);
+    assert_eq!(off.summary().pattern_count, 5);
+    // The report is made the same way: the same statuses over the same
+    // representatives, and what the final patterns detect.
+    assert_eq!(off.statuses(), on.statuses());
+    assert_eq!(
+        with_status(&off, is_redundant),
+        BTreeSet::from([yt3_0]),
+        "the consensus term is the one representative without a test"
+    );
+    assert_eq!(
+        detected_by(&netlist, off.patterns()),
+        with_status(&off, |status| status == Status::Detected)
+    );
+}
+
+#[test]
+fn without_compaction_the_patterns_are_the_tests_in_target_order() {
+    let mut dispensable = false;
+    for (name, netlist) in circuits() {
+        for fill in [Fill::Zero, Fill::Random(0)] {
+            let test_set = Flow::new(&netlist).fill(fill).compaction(false).run();
+            let patterns = test_set.patterns();
+            // One binary pattern per test, and as many as cubes.
+            assert!(
+                patterns
+                    .iter()
+                    .all(|pattern| pattern.values().iter().all(|value| value.is_known())),
+                "{name}"
+            );
+            assert_eq!(test_set.counters().cubes, patterns.len(), "{name}");
+            assert_eq!(test_set.summary().pattern_count, patterns.len(), "{name}");
+            assert!(patterns.len() <= test_set.counters().targets, "{name}");
+            // Every testable representative is still detected, and no
+            // other: compaction never found a test.
+            let testable = &representatives(&netlist) - &with_status(&test_set, is_redundant);
+            assert_eq!(
+                with_status(&test_set, is_aborted),
+                BTreeSet::new(),
+                "{name}"
+            );
+            assert_eq!(detected_by(&netlist, patterns), testable, "{name}");
+        }
+
+        // With every X read as 0, the patterns are what a generator and a
+        // simulator make on their own: each test of a target no pattern
+        // so far detects, completed and kept when the simulator confirms
+        // the target, in target order.
+        let test_set = Flow::new(&netlist).fill(Fill::Zero).compaction(false).run();
+        let representatives: Vec<StuckAtFault> =
+            CollapsedFaults::new(&netlist).representatives().to_vec();
+        let mut simulator = FaultSimulator::with_faults(&netlist, representatives.iter().copied());
+        let mut atpg = Atpg::new(&netlist);
+        let mut expected = Vec::new();
+        let mut targets = 0;
+        for &fault in &representatives {
+            if simulator.detected(fault) {
+                continue;
+            }
+            targets += 1;
+            if let AtpgOutcome::Detected(test) = atpg.generate(fault) {
+                let completed = Pattern::new(
+                    test.values()
+                        .iter()
+                        .map(|&value| {
+                            if value == Tri::Unknown {
+                                Tri::Zero
+                            } else {
+                                value
+                            }
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                simulator
+                    .simulate(std::slice::from_ref(&completed))
+                    .expect("a test holds one value per combinational input");
+                if simulator.detected(fault) {
+                    expected.push(completed);
+                }
+            }
+        }
+        assert_eq!(test_set.patterns(), expected, "{name}");
+        assert_eq!(
+            (test_set.counters().targets, test_set.counters().cubes),
+            (targets, expected.len()),
+            "{name}"
+        );
+        assert_eq!(test_set.counters().generator, atpg.statistics(), "{name}");
+        dispensable |= compact(&netlist, &expected).unwrap().len() < expected.len();
+    }
+    assert!(
+        dispensable,
+        "no circuit has a pattern the reverse-order pass would drop"
     );
 }
