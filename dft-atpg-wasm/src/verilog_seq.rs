@@ -8,8 +8,11 @@
 //! `DFFS` / `ADFF1` / `\$_DFF_PP1_`) are lowered to `DFT_SCAN` cuts for
 //! structural validation and then assembled into a [`dft_atpg::scan::Design`]
 //! carrying each flip-flop's clock edge and synchronous/asynchronous reset.
+//! The flip-flops are found among the tokens of
+//! [`dft_atpg::fault::tokenize_verilog`], the lexer [`parse_verilog`] reads,
+//! so both agree on what is lexable.
 
-use dft_atpg::fault::{parse_verilog, NetId, Netlist};
+use dft_atpg::fault::{parse_verilog, tokenize_verilog, NetId, Netlist, VerilogToken};
 use dft_atpg::scan::{Clock, ClockEdge, Design, DesignBuilder, Reset};
 
 /// Parsed structural Verilog module: either a clocked sequential [`Design`]
@@ -73,22 +76,16 @@ impl DffSpec {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TokKind {
-    Ident,
-    Number,
-    Punct(char),
+/// Returns `true` if the core lexer read `text` as an identifier: a simple
+/// one, or an escaped one, whose token begins with a backslash.
+fn is_ident(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_' || c == '\\')
 }
 
-#[derive(Clone, Debug)]
-struct Tok<'a> {
-    kind: TokKind,
-    raw: &'a str,
-    logical: &'a str,
-    start: usize,
-    end: usize,
-    line: usize,
-    col: usize,
+/// The name a token spells: an escaped identifier loses its backslash,
+/// which is not part of the name.
+fn token_name(text: &str) -> &str {
+    text.strip_prefix('\\').unwrap_or(text)
 }
 
 struct NetRef {
@@ -112,19 +109,7 @@ struct Replacement {
 
 /// Parses a mapped structural Verilog module into a [`ParsedModule`].
 pub fn parse_structural_module(source: &str) -> Result<ParsedModule, String> {
-    let tokens = match tokenize(source) {
-        Ok(t) => t,
-        Err(()) => {
-            // Defer lexical edge cases (such as unterminated block comments or
-            // non-ASCII bytes) to `parse_verilog` for canonical diagnostics.
-            let netlist = parse_verilog(source).map_err(|e| e.to_string())?;
-            return Ok(ParsedModule::Combinational {
-                module: "top".to_owned(),
-                pre_cut_scan: netlist.num_scan_cells() > 0,
-                netlist,
-            });
-        }
-    };
+    let tokens = tokenize_verilog(source).map_err(|e| e.to_string())?;
 
     let Some(module_name) = extract_module_name(&tokens) else {
         let netlist = parse_verilog(source).map_err(|e| e.to_string())?;
@@ -237,15 +222,12 @@ pub fn parse_structural_module(source: &str) -> Result<ParsedModule, String> {
     Ok(ParsedModule::Sequential(design))
 }
 
-fn extract_module_name(tokens: &[Tok<'_>]) -> Option<String> {
+fn extract_module_name(tokens: &[VerilogToken<'_>]) -> Option<String> {
     if tokens.len() < 2 {
         return None;
     }
-    if tokens[0].kind == TokKind::Ident
-        && tokens[0].raw == "module"
-        && tokens[1].kind == TokKind::Ident
-    {
-        Some(tokens[1].logical.to_owned())
+    if tokens[0].text == "module" && is_ident(tokens[1].text) {
+        Some(token_name(tokens[1].text).to_owned())
     } else {
         None
     }
@@ -253,7 +235,7 @@ fn extract_module_name(tokens: &[Tok<'_>]) -> Option<String> {
 
 fn scan_dff_instances<'a>(
     source: &'a str,
-    tokens: &[Tok<'a>],
+    tokens: &[VerilogToken<'a>],
     module_name: &str,
 ) -> Result<(Vec<LoweredDff>, Vec<Replacement>, bool), String> {
     let mut dffs = Vec::new();
@@ -262,7 +244,7 @@ fn scan_dff_instances<'a>(
 
     // Advance past `module <name> (...) ;`.
     let mut idx = 0;
-    while idx < tokens.len() && tokens[idx].kind != TokKind::Punct(';') {
+    while idx < tokens.len() && tokens[idx].text != ";" {
         idx += 1;
     }
     if idx < tokens.len() {
@@ -271,13 +253,11 @@ fn scan_dff_instances<'a>(
 
     while idx < tokens.len() {
         let first = &tokens[idx];
-        if first.kind == TokKind::Ident && first.raw == "endmodule" {
+        if first.text == "endmodule" {
             break;
         }
-        if first.kind == TokKind::Ident
-            && matches!(first.raw, "input" | "output" | "wire" | "assign")
-        {
-            while idx < tokens.len() && tokens[idx].kind != TokKind::Punct(';') {
+        if matches!(first.text, "input" | "output" | "wire" | "assign") {
+            while idx < tokens.len() && tokens[idx].text != ";" {
                 idx += 1;
             }
             if idx < tokens.len() {
@@ -286,11 +266,12 @@ fn scan_dff_instances<'a>(
             continue;
         }
 
-        if first.kind == TokKind::Ident && first.logical != module_name {
-            if first.logical == "DFT_SCAN" {
+        let cell = token_name(first.text);
+        if cell != module_name {
+            if cell == "DFT_SCAN" {
                 saw_raw_scan = true;
             }
-            if let Some(spec) = DffSpec::from_cell(first.logical) {
+            if let Some(spec) = DffSpec::from_cell(cell) {
                 let (dff, rep, next_idx) = parse_one_dff(source, tokens, idx, spec)?;
                 dffs.push(dff);
                 replacements.push(rep);
@@ -299,7 +280,7 @@ fn scan_dff_instances<'a>(
             }
         }
 
-        while idx < tokens.len() && tokens[idx].kind != TokKind::Punct(';') {
+        while idx < tokens.len() && tokens[idx].text != ";" {
             idx += 1;
         }
         if idx < tokens.len() {
@@ -312,25 +293,25 @@ fn scan_dff_instances<'a>(
 
 fn parse_one_dff<'a>(
     source: &'a str,
-    tokens: &[Tok<'a>],
+    tokens: &[VerilogToken<'a>],
     start_idx: usize,
     spec: DffSpec,
 ) -> Result<(LoweredDff, Replacement, usize), String> {
     let cell_tok = &tokens[start_idx];
-    let err_at = |tok: &Tok<'_>, msg: String| format!("{}:{}: {msg}", tok.line, tok.col);
+    let err_at = |tok: VerilogToken<'_>, msg: String| format!("{}:{}: {msg}", tok.line, tok.column);
 
     let Some(inst_tok) = tokens.get(start_idx + 1) else {
-        return Err(err_at(cell_tok, "expected flip-flop instance name".into()));
+        return Err(err_at(*cell_tok, "expected flip-flop instance name".into()));
     };
-    if inst_tok.kind != TokKind::Ident {
-        return Err(err_at(inst_tok, "expected flip-flop instance name".into()));
+    if !is_ident(inst_tok.text) {
+        return Err(err_at(*inst_tok, "expected flip-flop instance name".into()));
     }
 
     let Some(open_tok) = tokens.get(start_idx + 2) else {
-        return Err(err_at(inst_tok, "expected `(` after instance name".into()));
+        return Err(err_at(*inst_tok, "expected `(` after instance name".into()));
     };
-    if open_tok.kind != TokKind::Punct('(') {
-        return Err(err_at(open_tok, "expected `(` after instance name".into()));
+    if open_tok.text != "(" {
+        return Err(err_at(*open_tok, "expected `(` after instance name".into()));
     }
 
     let mut idx = start_idx + 3;
@@ -339,34 +320,34 @@ fn parse_one_dff<'a>(
     let mut pin_d_raw: Option<&'a str> = None;
     let mut pin_q_raw: Option<&'a str> = None;
 
-    if tokens.get(idx).map(|t| t.kind) != Some(TokKind::Punct(')')) {
+    if tokens.get(idx).map(|t| t.text) != Some(")") {
         loop {
             let dot = tokens
                 .get(idx)
-                .ok_or_else(|| err_at(cell_tok, "unterminated port list".into()))?;
-            if dot.kind != TokKind::Punct('.') {
-                return Err(err_at(dot, "expected `.` for named pin connection".into()));
+                .ok_or_else(|| err_at(*cell_tok, "unterminated port list".into()))?;
+            if dot.text != "." {
+                return Err(err_at(*dot, "expected `.` for named pin connection".into()));
             }
             let pin_tok = tokens
                 .get(idx + 1)
-                .ok_or_else(|| err_at(dot, "expected pin name".into()))?;
-            if pin_tok.kind != TokKind::Ident {
-                return Err(err_at(pin_tok, "expected pin name".into()));
+                .ok_or_else(|| err_at(*dot, "expected pin name".into()))?;
+            if !is_ident(pin_tok.text) {
+                return Err(err_at(*pin_tok, "expected pin name".into()));
             }
             let lparen = tokens
                 .get(idx + 2)
-                .ok_or_else(|| err_at(pin_tok, "expected `(`".into()))?;
-            if lparen.kind != TokKind::Punct('(') {
-                return Err(err_at(lparen, "expected `(`".into()));
+                .ok_or_else(|| err_at(*pin_tok, "expected `(`".into()))?;
+            if lparen.text != "(" {
+                return Err(err_at(*lparen, "expected `(`".into()));
             }
 
             let expr_first = idx + 3;
             let mut cursor = expr_first;
             let mut depth = 1usize;
             while cursor < tokens.len() && depth > 0 {
-                match tokens[cursor].kind {
-                    TokKind::Punct('(') => depth += 1,
-                    TokKind::Punct(')') => {
+                match tokens[cursor].text {
+                    "(" => depth += 1,
+                    ")" => {
                         depth -= 1;
                         if depth == 0 {
                             break;
@@ -377,23 +358,24 @@ fn parse_one_dff<'a>(
                 cursor += 1;
             }
             if depth != 0 || cursor >= tokens.len() {
-                return Err(err_at(lparen, "unclosed pin connection `(`".into()));
+                return Err(err_at(*lparen, "unclosed pin connection `(`".into()));
             }
             let expr_tokens = &tokens[expr_first..cursor];
             if expr_tokens.is_empty() {
                 return Err(err_at(
-                    pin_tok,
-                    format!("pin `{}` connection is empty", pin_tok.logical),
+                    *pin_tok,
+                    format!("pin `{}` connection is empty", token_name(pin_tok.text)),
                 ));
             }
-            let raw_slice = &source[expr_tokens[0].start..expr_tokens[expr_tokens.len() - 1].end];
+            let last = &expr_tokens[expr_tokens.len() - 1];
+            let raw_slice = &source[expr_tokens[0].offset..last.offset + last.text.len()];
 
-            match pin_tok.logical {
+            match token_name(pin_tok.text) {
                 "C" => {
                     if pin_c.is_some() {
                         return Err(err_at(
-                            pin_tok,
-                            format!("repeated pin `C` on `{}`", inst_tok.logical),
+                            *pin_tok,
+                            format!("repeated pin `C` on `{}`", token_name(inst_tok.text)),
                         ));
                     }
                     pin_c = Some(parse_one_bit_net_ref(expr_tokens, "C")?);
@@ -401,8 +383,8 @@ fn parse_one_dff<'a>(
                 "R" if spec.needs_reset() => {
                     if pin_r.is_some() {
                         return Err(err_at(
-                            pin_tok,
-                            format!("repeated pin `R` on `{}`", inst_tok.logical),
+                            *pin_tok,
+                            format!("repeated pin `R` on `{}`", token_name(inst_tok.text)),
                         ));
                     }
                     pin_r = Some(parse_one_bit_net_ref(expr_tokens, "R")?);
@@ -410,38 +392,38 @@ fn parse_one_dff<'a>(
                 "D" => {
                     if pin_d_raw.replace(raw_slice).is_some() {
                         return Err(err_at(
-                            pin_tok,
-                            format!("repeated pin `D` on `{}`", inst_tok.logical),
+                            *pin_tok,
+                            format!("repeated pin `D` on `{}`", token_name(inst_tok.text)),
                         ));
                     }
                 }
                 "Q" => {
                     if pin_q_raw.replace(raw_slice).is_some() {
                         return Err(err_at(
-                            pin_tok,
-                            format!("repeated pin `Q` on `{}`", inst_tok.logical),
+                            *pin_tok,
+                            format!("repeated pin `Q` on `{}`", token_name(inst_tok.text)),
                         ));
                     }
                 }
                 other => {
                     return Err(err_at(
-                        pin_tok,
-                        format!("unknown pin `{other}` on `{}`", cell_tok.logical),
+                        *pin_tok,
+                        format!("unknown pin `{other}` on `{}`", token_name(cell_tok.text)),
                     ));
                 }
             }
 
             idx = cursor + 1;
-            match tokens.get(idx).map(|t| t.kind) {
-                Some(TokKind::Punct(',')) => idx += 1,
-                Some(TokKind::Punct(')')) => break,
+            match tokens.get(idx).map(|t| t.text) {
+                Some(",") => idx += 1,
+                Some(")") => break,
                 Some(_) => {
                     return Err(err_at(
-                        &tokens[idx],
+                        tokens[idx],
                         "expected `,` or `)` after pin connection".into(),
                     ))
                 }
-                None => return Err(err_at(cell_tok, "unterminated cell instance".into())),
+                None => return Err(err_at(*cell_tok, "unterminated cell instance".into())),
             }
         }
     }
@@ -449,15 +431,18 @@ fn parse_one_dff<'a>(
     let close_paren = &tokens[idx];
     let semi = tokens
         .get(idx + 1)
-        .ok_or_else(|| err_at(close_paren, "expected `;`".into()))?;
-    if semi.kind != TokKind::Punct(';') {
-        return Err(err_at(semi, "expected `;` after flip-flop instance".into()));
+        .ok_or_else(|| err_at(*close_paren, "expected `;`".into()))?;
+    if semi.text != ";" {
+        return Err(err_at(
+            *semi,
+            "expected `;` after flip-flop instance".into(),
+        ));
     }
 
     let missing = |pin: &str| {
         err_at(
-            close_paren,
-            format!("missing pin `{pin}` on `{}`", inst_tok.logical),
+            *close_paren,
+            format!("missing pin `{pin}` on `{}`", token_name(inst_tok.text)),
         )
     };
     let clock = pin_c.ok_or_else(|| missing("C"))?;
@@ -469,17 +454,17 @@ fn parse_one_dff<'a>(
     let d_raw = pin_d_raw.ok_or_else(|| missing("D"))?;
     let q_raw = pin_q_raw.ok_or_else(|| missing("Q"))?;
 
-    let span_start = cell_tok.start;
-    let span_end = semi.end;
+    let span_start = cell_tok.offset;
+    let span_end = semi.offset + semi.text.len();
     let newlines = source[span_start..span_end]
         .bytes()
         .filter(|&b| b == b'\n')
         .count();
 
-    let inst_spelling = if inst_tok.raw.starts_with('\\') {
-        format!("{} ", inst_tok.raw)
+    let inst_spelling = if inst_tok.text.starts_with('\\') {
+        format!("{} ", inst_tok.text)
     } else {
-        inst_tok.raw.to_owned()
+        inst_tok.text.to_owned()
     };
     let mut replacement = format!("DFT_SCAN {inst_spelling} (.D({d_raw}), .Q({q_raw}));");
     for _ in 0..newlines {
@@ -488,7 +473,7 @@ fn parse_one_dff<'a>(
 
     Ok((
         LoweredDff {
-            name: inst_tok.logical.to_owned(),
+            name: token_name(inst_tok.text).to_owned(),
             spec,
             clock,
             reset,
@@ -502,193 +487,32 @@ fn parse_one_dff<'a>(
     ))
 }
 
-fn parse_one_bit_net_ref(expr_tokens: &[Tok<'_>], pin_name: &str) -> Result<NetRef, String> {
+fn parse_one_bit_net_ref(
+    expr_tokens: &[VerilogToken<'_>],
+    pin_name: &str,
+) -> Result<NetRef, String> {
     let first = &expr_tokens[0];
-    if expr_tokens.len() == 1 && first.kind == TokKind::Ident {
+    if expr_tokens.len() == 1 && is_ident(first.text) {
         return Ok(NetRef {
-            name: first.logical.to_owned(),
+            name: token_name(first.text).to_owned(),
             line: first.line,
-            col: first.col,
+            col: first.column,
         });
     }
     if expr_tokens.len() == 4
-        && first.kind == TokKind::Ident
-        && expr_tokens[1].kind == TokKind::Punct('[')
-        && expr_tokens[2].kind == TokKind::Number
-        && expr_tokens[2].raw.bytes().all(|b| b.is_ascii_digit())
-        && expr_tokens[3].kind == TokKind::Punct(']')
+        && is_ident(first.text)
+        && expr_tokens[1].text == "["
+        && expr_tokens[2].text.bytes().all(|b| b.is_ascii_digit())
+        && expr_tokens[3].text == "]"
     {
         return Ok(NetRef {
-            name: format!("{}[{}]", first.logical, expr_tokens[2].raw),
+            name: format!("{}[{}]", token_name(first.text), expr_tokens[2].text),
             line: first.line,
-            col: first.col,
+            col: first.column,
         });
     }
     Err(format!(
         "{}:{}: pin `{pin_name}` requires a 1-bit declared net",
-        first.line, first.col
+        first.line, first.column
     ))
-}
-
-fn tokenize(source: &str) -> Result<Vec<Tok<'_>>, ()> {
-    if !source.is_ascii() {
-        return Err(());
-    }
-    let bytes = source.as_bytes();
-    let mut tokens = Vec::new();
-    let mut i = 0usize;
-    let mut line = 1usize;
-    let mut col = 1usize;
-
-    let advance_newline = |i: &mut usize, line: &mut usize, col: &mut usize| {
-        if bytes[*i] == b'\r' {
-            *i += 1;
-            if *i < bytes.len() && bytes[*i] == b'\n' {
-                *i += 1;
-            }
-        } else {
-            *i += 1;
-        }
-        *line += 1;
-        *col = 1;
-    };
-
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b' ' || b == b'\t' {
-            i += 1;
-            col += 1;
-            continue;
-        }
-        if b == b'\n' || b == b'\r' {
-            advance_newline(&mut i, &mut line, &mut col);
-            continue;
-        }
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-            i += 2;
-            col += 2;
-            while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
-                i += 1;
-                col += 1;
-            }
-            continue;
-        }
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-            i += 2;
-            col += 2;
-            let mut closed = false;
-            while i < bytes.len() {
-                if bytes[i] == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-                    i += 2;
-                    col += 2;
-                    closed = true;
-                    break;
-                }
-                if bytes[i] == b'\n' || bytes[i] == b'\r' {
-                    advance_newline(&mut i, &mut line, &mut col);
-                } else {
-                    i += 1;
-                    col += 1;
-                }
-            }
-            if !closed {
-                return Err(());
-            }
-            continue;
-        }
-        if b == b'\\' {
-            let start = i;
-            let tok_line = line;
-            let tok_col = col;
-            i += 1;
-            col += 1;
-            while i < bytes.len() && !matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
-                if !bytes[i].is_ascii_graphic() {
-                    return Err(());
-                }
-                i += 1;
-                col += 1;
-            }
-            if i == start + 1 {
-                return Err(());
-            }
-            tokens.push(Tok {
-                kind: TokKind::Ident,
-                raw: &source[start..i],
-                logical: &source[start + 1..i],
-                start,
-                end: i,
-                line: tok_line,
-                col: tok_col,
-            });
-            continue;
-        }
-        if b.is_ascii_alphabetic() || b == b'_' {
-            let start = i;
-            let tok_line = line;
-            let tok_col = col;
-            while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
-            {
-                i += 1;
-                col += 1;
-            }
-            let slice = &source[start..i];
-            tokens.push(Tok {
-                kind: TokKind::Ident,
-                raw: slice,
-                logical: slice,
-                start,
-                end: i,
-                line: tok_line,
-                col: tok_col,
-            });
-            continue;
-        }
-        if b.is_ascii_digit() || b == b'\'' {
-            let start = i;
-            let tok_line = line;
-            let tok_col = col;
-            while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'\'' | b'?'))
-            {
-                i += 1;
-                col += 1;
-            }
-            let slice = &source[start..i];
-            tokens.push(Tok {
-                kind: TokKind::Number,
-                raw: slice,
-                logical: slice,
-                start,
-                end: i,
-                line: tok_line,
-                col: tok_col,
-            });
-            continue;
-        }
-        if matches!(
-            b,
-            b'(' | b')' | b'[' | b']' | b'{' | b'}' | b',' | b';' | b':' | b'.' | b'='
-        ) {
-            let start = i;
-            let tok_line = line;
-            let tok_col = col;
-            i += 1;
-            col += 1;
-            tokens.push(Tok {
-                kind: TokKind::Punct(b as char),
-                raw: &source[start..i],
-                logical: &source[start..i],
-                start,
-                end: i,
-                line: tok_line,
-                col: tok_col,
-            });
-            continue;
-        }
-        return Err(());
-    }
-
-    Ok(tokens)
 }

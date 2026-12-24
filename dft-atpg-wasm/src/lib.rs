@@ -2000,4 +2000,65 @@ endmodule
         assert!(json.contains("\"error_kind\":\"verilog_error\""), "{json}");
         assert!(json.contains("unsupported cell `UNKNOWN`"), "{json}");
     }
+
+    #[test]
+    fn sequential_module_parses_with_non_ascii_comments_and_form_feeds() {
+        // Provenance: original construction. One rising-edge flip-flop, then
+        // the same module with a non-ASCII comment and a form feed, which
+        // the core lexer skips. Each report is the report of the plain one.
+        const PLAIN: &str = "module m(clk, d, q);\n  input clk, d;\n  output q;\n  DFF u1 (.C(clk), .D(d), .Q(q));\nendmodule\n";
+        let plain = run_workbench(&payload(1, true, PLAIN));
+        assert!(plain.contains("\"ok\":true"), "{plain}");
+        assert!(plain.contains("\"mode\":\"full_scan\""), "{plain}");
+        assert!(plain.contains("\"num_flops\":1"), "{plain}");
+        for source in [
+            "module m(clk, d, q); // caf\u{e9} register\n  input clk, d;\n  output q;\n  DFF u1 (.C(clk), .D(d), .Q(q));\nendmodule\n",
+            "module m(clk, d, q);\n  input clk, d;\u{c}\n  output q;\n  DFF u1 (.C(clk), .D(d), .Q(q));\nendmodule\n",
+            "module m(clk, d, q);\n  input clk, d;\n  /* caf\u{e9} */ output q;\n  DFF u1 (.C(clk),\u{c}.D(d), .Q(q));\nendmodule\n",
+        ] {
+            assert!(
+                matches!(
+                    parse_structural_module(source),
+                    Ok(ParsedModule::Sequential(_))
+                ),
+                "{source:?}"
+            );
+            assert_eq!(run_workbench(&payload(1, true, source)), plain, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn malformed_sequential_module_reports_the_token_at_fault() {
+        // Provenance: original construction. The flip-flop above with one
+        // lexical fault each. The core lexer reports an open comment and the
+        // core parser a stray cell; a damaged pin comes from the flip-flop
+        // scan. A cut the scan rewrote keeps the line of the original.
+        for (tail, error) in [
+            (
+                "  /* open\n  DFF u1 (.C(clk), .D(d), .Q(q));\nendmodule\n",
+                "4:3: unterminated block comment",
+            ),
+            (
+                "  @ u1 ();\n  DFF u1 (.C(clk), .D(d), .Q(q));\nendmodule\n",
+                "4:3: expected an identifier",
+            ),
+            (
+                "  DFF u1 (.C(clk), .D(d), .Q(q@));\nendmodule\n",
+                "4:27: expected `)`",
+            ),
+            (
+                "  DFF u1 (.C(clk), .D(d));\nendmodule\n",
+                "4:25: missing pin `Q` on `u1`",
+            ),
+            (
+                "  DFF u1 (.C(clk\u{e9}), .D(d), .Q(q));\nendmodule\n",
+                "4:14: pin `C` requires a 1-bit declared net",
+            ),
+        ] {
+            let source = format!("module m(clk, d, q);\n  input clk, d;\n  output q;\n{tail}");
+            let json = run_workbench(&payload(1, true, &source));
+            assert!(json.contains("\"error_kind\":\"verilog_error\""), "{json}");
+            assert!(json.contains(&format!("\"error\":\"{error}\"")), "{json}");
+        }
+    }
 }

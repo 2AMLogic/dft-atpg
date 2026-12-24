@@ -9,6 +9,56 @@ pub(super) struct Tokens<'a> {
     pub current: &'a str,
 }
 
+/// One token of the lexical subset and where it begins in the source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VerilogToken<'a> {
+    /// The token as written, without the white space and comments around
+    /// it. An escaped identifier keeps its backslash.
+    pub text: &'a str,
+    /// The offset of the first byte of `text`.
+    pub offset: usize,
+    /// The one-based line of that byte. A newline, a carriage return and a
+    /// carriage return followed by a newline each end one line.
+    pub line: usize,
+    /// The one-based byte column of that byte within its line.
+    pub column: usize,
+}
+
+/// Splits `source` into every token, in order, without the white space and
+/// the comments. Each token is as [`parse_verilog`](super::parse_verilog)
+/// reads it, and a source the lexer cannot read gives the same error.
+pub fn tokenize_verilog(source: &str) -> Result<Vec<VerilogToken<'_>>, VerilogError> {
+    let mut tokens = Tokens::new(source)?;
+    let mut result = Vec::new();
+    // The line and column of the token that begins at byte `at`.
+    let (mut at, mut line, mut column) = (0, 1, 1);
+    while !tokens.current.is_empty() {
+        let offset = tokens.offset();
+        let (ended, tail) = line_ends(&source[at..offset]);
+        line += ended;
+        column = if ended == 0 { column + tail } else { tail + 1 };
+        result.push(VerilogToken {
+            text: tokens.current,
+            offset,
+            line,
+            column,
+        });
+        at = offset;
+        tokens.advance()?;
+    }
+    Ok(result)
+}
+
+/// Returns how many lines `text` ends and how many bytes follow the end of
+/// its last line. A newline, a carriage return and a carriage return
+/// followed by a newline each end one line.
+fn line_ends(text: &str) -> (usize, usize) {
+    (
+        text.matches(['\r', '\n']).count() - text.matches("\r\n").count(),
+        text.rsplit(['\r', '\n']).next().unwrap_or("").len(),
+    )
+}
+
 /// A sized integer constant of IEEE 1364-2005 3.5.1 whose every bit is 0
 /// or 1.
 pub(super) struct Constant {
@@ -34,6 +84,13 @@ impl Constant {
 
 impl<'a> Tokens<'a> {
     pub fn new(source: &'a str) -> Result<Self, VerilogError> {
+        if source.len() > 16 * 1024 * 1024 {
+            return Err(VerilogError::Syntax {
+                line: 1,
+                column: 1,
+                message: "module source exceeds 16 MiB".into(),
+            });
+        }
         let mut tokens = Self {
             source,
             rest: source,
@@ -56,10 +113,10 @@ impl<'a> Tokens<'a> {
 
     /// Reports `message` at the token that began at byte `offset`.
     pub fn error_at(&self, offset: usize, message: impl Into<String>) -> VerilogError {
-        let before = &self.source[..offset];
+        let (ended, tail) = line_ends(&self.source[..offset]);
         VerilogError::Syntax {
-            line: 1 + before.matches(['\r', '\n']).count() - before.matches("\r\n").count(),
-            column: before.rsplit(['\r', '\n']).next().unwrap_or("").len() + 1,
+            line: 1 + ended,
+            column: 1 + tail,
             message: message.into(),
         }
     }

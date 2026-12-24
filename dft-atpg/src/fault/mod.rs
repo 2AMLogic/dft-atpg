@@ -60,4 +60,4 @@ pub use netlist::{
 };
 pub use primitive::{Arity, GateKind};
 pub use transition::{transition_faults, Transition, TransitionFault};
-pub use verilog::{parse_verilog, VerilogError};
+pub use verilog::{parse_verilog, tokenize_verilog, VerilogError, VerilogToken};

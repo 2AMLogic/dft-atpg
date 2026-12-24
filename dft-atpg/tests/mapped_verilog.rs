@@ -2,7 +2,7 @@
 //! directly. In the second circuit, two branches of a select signal reconverge
 //! at a mux. Each reference graph below is wired by hand.
 
-use dft_atpg::fault::{parse_verilog, GateKind, Netlist, NetlistBuilder};
+use dft_atpg::fault::{parse_verilog, tokenize_verilog, GateKind, Netlist, NetlistBuilder};
 
 fn compare_named_graphs(parsed: Netlist, reference: Netlist) {
     fn topology(graph: &Netlist) -> Vec<(&str, GateKind, Vec<&str>)> {
@@ -321,6 +321,65 @@ fn graph_validation_preserves_connectivity_errors() {
         error,
         VerilogError::Netlist(NetlistError::CombinationalCycle { .. })
     ));
+}
+
+#[test]
+fn tokens_carry_their_text_offset_line_and_byte_column() {
+    // Provenance: original construction. One module whose white space and
+    // comments hold a form feed, a non-ASCII letter and each kind of line
+    // break, so that every position below is counted by hand.
+    let source = "module m(a,\u{c}b); // caf\u{e9}\r\n  /* c\r\nomment */ wire a;\r  UNKNOWN \u{fc} ();\nendmodule";
+    let tokens: Vec<_> = tokenize_verilog(source)
+        .unwrap()
+        .iter()
+        .map(|token| (token.text, token.offset, token.line, token.column))
+        .collect();
+    assert_eq!(
+        tokens,
+        [
+            ("module", 0, 1, 1),
+            ("m", 7, 1, 8),
+            ("(", 8, 1, 9),
+            ("a", 9, 1, 10),
+            (",", 10, 1, 11),
+            ("b", 12, 1, 13),
+            (")", 13, 1, 14),
+            (";", 14, 1, 15),
+            ("wire", 44, 3, 11),
+            ("a", 49, 3, 16),
+            (";", 50, 3, 17),
+            ("UNKNOWN", 54, 4, 3),
+            ("\u{fc}", 62, 4, 11),
+            ("(", 65, 4, 14),
+            (")", 66, 4, 15),
+            (";", 67, 4, 16),
+            ("endmodule", 69, 5, 1),
+        ]
+    );
+    // The error `parse_verilog` reports at a token starts with that token's position.
+    assert_eq!(
+        parse_verilog(source).unwrap_err().to_string(),
+        "4:3: unsupported cell `UNKNOWN`"
+    );
+    let escaped: Vec<_> = tokenize_verilog(r"\$_NOT_ \k.c (")
+        .unwrap()
+        .iter()
+        .map(|token| token.text)
+        .collect();
+    assert_eq!(escaped, [r"\$_NOT_", r"\k.c", "("]);
+    assert_eq!(
+        tokenize_verilog("module m(); /* open")
+            .unwrap_err()
+            .to_string(),
+        "1:13: unterminated block comment"
+    );
+    let huge = " ".repeat(16 * 1024 * 1024 + 1);
+    for error in [
+        tokenize_verilog(&huge).unwrap_err(),
+        parse_verilog(&huge).unwrap_err(),
+    ] {
+        assert_eq!(error.to_string(), "1:1: module source exceeds 16 MiB");
+    }
 }
 
 #[test]
