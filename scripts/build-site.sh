@@ -21,7 +21,7 @@ fi
 
 echo "==> Staging static workbench into $DIST_DIR..."
 rm -rf "$DIST_DIR"
-mkdir -p "$DIST_DIR/assets/wasm"
+mkdir -p "$DIST_DIR/assets/wasm" "$DIST_DIR/assets/brand"
 
 cp "$REPO_ROOT/site/index.html" "$DIST_DIR/index.html"
 cp "$REPO_ROOT/site/404.html" "$DIST_DIR/404.html"
@@ -31,6 +31,7 @@ fi
 cp "$REPO_ROOT/site/assets/styles.css" "$DIST_DIR/assets/styles.css"
 cp "$REPO_ROOT/site/assets/workbench.js" "$DIST_DIR/assets/workbench.js"
 cp "$REPO_ROOT/site/assets/workbench-worker.js" "$DIST_DIR/assets/workbench-worker.js"
+cp "$REPO_ROOT/site/assets/brand/"*.webp "$DIST_DIR/assets/brand/"
 cp "$WASM_OUT" "$DIST_DIR/assets/wasm/dft-atpg-wasm.wasm"
 
 WASM_BYTES="$(wc -c < "$DIST_DIR/assets/wasm/dft-atpg-wasm.wasm" | tr -d ' ')"

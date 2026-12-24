@@ -1,12 +1,26 @@
 /* Interactive browser workbench for dft-atpg.2amlogic.com */
 "use strict";
 
+const PALETTE = {
+  night950: "#0b0e13",
+  night900: "#10141b",
+  night800: "#161b24",
+  night700: "#232a36",
+  fog400: "#8d97a5",
+  fog200: "#c6cdd6",
+  orange: "#ffa028",
+  orangeDim: "#cc7d1a",
+  cyan: "#3ee0e8",
+  cyanDim: "#2aa8b0",
+  red: "#ff4d4d"
+};
+
 const PRESETS = {
   reg_alu4: {
     id: "reg_alu4",
     defaultChains: 2,
     description:
-      "4-bit registered ripple-add / bitwise-XOR accumulator with synchronous active-high reset (SDFF). Select 1, 2, or 4 scan chains to re-stitch balanced muxed-D scan chains and regenerate the IEEE 1364 scan replay testbench.",
+      "4-bit registered ripple-add / bitwise-XOR accumulator (4 SDFFs, balanced scan chains, Cmd/Ctrl+Enter to run).",
     verilog: `// 4-bit registered ALU / accumulator with synchronous active-high reset.
 // mode = 0 selects 4-bit ripple add (acc + b + cin); mode = 1 selects bitwise XOR.
 module reg_alu4 (
@@ -77,7 +91,7 @@ endmodule`
     id: "reconvergent_hazard",
     defaultChains: 2,
     description:
-      "2-bit hazard-free multiplexer: y[i] = (a[i] & ~sel) | (b[i] & sel) | (a[i] & b[i]). Designers add consensus gates hz0 and hz1 to suppress static-1 select glitches; PODEM hands hz0 SA0 and hz1 SA0 to the CDCL-SAT miter, proving both mathematically REDUNDANT (100.00% test efficiency, 0 aborted).",
+      "2-bit hazard-free mux: CDCL-SAT miter proves consensus hz0 SA0 & hz1 SA0 redundant (100% test efficiency).",
     verilog: `// 2-bit hazard-free multiplexer with reconvergent consensus terms.
 // Consensus terms hz0 = a[0] & b[0] and hz1 = a[1] & b[1] suppress static-1
 // hazards during sel transitions, making hz0 SA0 and hz1 SA0 untestable.
@@ -116,7 +130,7 @@ endmodule`
     id: "prio_arbiter4",
     defaultChains: 2,
     description:
-      "Combinational 4-request masked priority arbiter and binary winner encoder (req[3] highest priority). Toggle Compaction ON vs OFF to compare merged + reverse-compacted vectors against single-target vectors.",
+      "Combinational 4-request priority arbiter (req[3] highest). Toggle COMPACT ON vs OFF to compare vector count.",
     verilog: `// 4-request fixed-priority arbiter and binary winner encoder (req[3] highest).
 module prio_arbiter4 (req, mask, en, gnt, enc, valid);
   input [3:0] req;
@@ -167,7 +181,7 @@ endmodule`
     id: "scan_drc_violation",
     defaultChains: 2,
     description:
-      "Sequential controller containing two silicon scan bugs: an uncontrollable gated clock (AND u_clk_gate driving gclk) and an unmasked asynchronous reset (DFFR on async_rst). Design::drc blocks stitching and lists every violation; click Apply Clean Scan Fix or edit the Verilog directly to repair it.",
+      "Sequential controller with gated clock (AND u_clk_gate) + async reset (DFFR). Click Apply Clean Scan Fix to repair.",
     fixedVerilog: `// Repaired scan-clean controller:
 //   1. clk drives every flip-flop directly; pwr_en muxes functional data instead of gating the clock.
 //   2. ff_err uses synchronous active-high reset (SDFF) so scan_en = 1 overrides reset during shift.
@@ -218,7 +232,8 @@ const state = {
   presetId: "reg_alu4",
   scanChains: 2,
   compact: true,
-  activeTab: "stitched",
+  leftTab: "matrix",
+  rightTab: "input",
   faultStatusFilter: "ALL",
   faultSearch: "",
   selectedPattern: null,
@@ -240,42 +255,50 @@ function bindElements() {
   el.compactLabel = document.getElementById("compact-label");
   el.resetBtn = document.getElementById("reset-btn");
   el.runBtn = document.getElementById("run-btn");
+
   el.errorBanner = document.getElementById("error-banner");
   el.errorTitle = document.getElementById("error-title");
   el.errorBody = document.getElementById("error-body");
+
   el.moduleBadge = document.getElementById("module-badge");
   el.netlistDims = document.getElementById("netlist-dims");
-  el.presetDesc = document.getElementById("preset-description");
-  el.gutter = document.getElementById("line-gutter");
-  el.editor = document.getElementById("verilog-editor");
-  el.drcPanel = document.getElementById("drc-panel");
-  el.drcBadge = document.getElementById("drc-status-badge");
-  el.drcContent = document.getElementById("drc-content");
   el.solveTiming = document.getElementById("solve-timing");
 
   el.mCoverage = document.getElementById("m-coverage");
   el.mEfficiency = document.getElementById("m-efficiency");
   el.mUniverse = document.getElementById("m-universe");
-  el.mCollapseRatio = document.getElementById("m-collapse-ratio");
   el.mDetected = document.getElementById("m-detected");
-  el.mRawInferred = document.getElementById("m-raw-inferred");
   el.mRedundant = document.getElementById("m-redundant");
-  el.mSatStats = document.getElementById("m-sat-stats");
   el.mAborted = document.getElementById("m-aborted");
-  el.mTargets = document.getElementById("m-targets");
   el.mPatterns = document.getElementById("m-patterns");
-  el.mCompactionDelta = document.getElementById("m-compaction-delta");
+  el.drcBadge = document.getElementById("drc-status-badge");
 
+  el.leftTabBtns = Array.from(document.querySelectorAll("[data-left-tab]"));
+  el.leftPanes = {
+    matrix: document.getElementById("left-pane-matrix"),
+    faults: document.getElementById("left-pane-faults")
+  };
+
+  el.drcPanel = document.getElementById("drc-panel");
+  el.drcMetaInline = document.getElementById("drc-meta-inline");
+  el.drcContent = document.getElementById("drc-content");
   el.chartWrap = document.getElementById("coverage-chart-wrap");
   el.matrixWrap = document.getElementById("bit-matrix-wrap");
+  el.jumpFaultsChip = document.getElementById("jump-faults-chip");
+
   el.faultCountLabel = document.getElementById("fault-count-label");
   el.faultPills = document.getElementById("fault-filter-pills");
   el.clearPatternChip = document.getElementById("clear-pattern-filter");
   el.faultSearch = document.getElementById("fault-search");
   el.faultTbody = document.getElementById("fault-tbody");
 
+  el.rightTabBtns = Array.from(document.querySelectorAll("[data-right-tab]"));
+  el.rightPaneInput = document.getElementById("right-pane-input");
+  el.rightPaneArtifact = document.getElementById("right-pane-artifact");
+  el.codeMetaBar = document.getElementById("code-meta-bar");
+  el.gutter = document.getElementById("line-gutter");
+  el.editor = document.getElementById("verilog-editor");
   el.artifactCode = document.getElementById("artifact-code-view");
-  el.artifactMeta = document.getElementById("artifact-meta-bar");
   el.copyBtn = document.getElementById("copy-artifact-btn");
   el.downloadBtn = document.getElementById("download-artifact-btn");
 }
@@ -298,6 +321,32 @@ function setWasmStatus(kind, text) {
   el.wasmPill.textContent = text;
 }
 
+function switchLeftTab(tabId) {
+  if (!el.leftPanes[tabId]) return;
+  state.leftTab = tabId;
+  for (const btn of el.leftTabBtns) {
+    const active = btn.getAttribute("data-left-tab") === tabId;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
+  }
+  for (const [key, pane] of Object.entries(el.leftPanes)) {
+    pane.hidden = key !== tabId;
+  }
+}
+
+function switchRightTab(tabId) {
+  state.rightTab = tabId;
+  for (const btn of el.rightTabBtns) {
+    const active = btn.getAttribute("data-right-tab") === tabId;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
+  }
+  const isInput = tabId === "input";
+  el.rightPaneInput.hidden = !isInput;
+  el.rightPaneArtifact.hidden = isInput;
+  renderActiveRightPane();
+}
+
 function updateLineGutter() {
   const lines = el.editor.value.split("\n").length;
   const nums = [];
@@ -307,7 +356,7 @@ function updateLineGutter() {
 }
 
 function initWorker() {
-  const workerUrl = new URL("/assets/workbench-worker.js", window.location.origin);
+  const workerUrl = new URL("./assets/workbench-worker.js", window.location.href);
   state.worker = new Worker(workerUrl.toString());
   state.worker.onmessage = (ev) => {
     const msg = ev.data || {};
@@ -322,7 +371,7 @@ function initWorker() {
     }
   };
   state.worker.onerror = (err) => {
-    setWasmStatus("error", "WASM · WORKER ERROR");
+    setWasmStatus("error", "WASM · ERROR");
     console.error("WASM worker failure:", err);
   };
 }
@@ -336,7 +385,7 @@ function callWorker(type, extra) {
 }
 
 async function runSolve() {
-  setWasmStatus("running", "WASM · RUNNING...");
+  setWasmStatus("running", "WASM · RUNNING");
   el.runBtn.disabled = true;
   try {
     const res = await callWorker("solve", {
@@ -348,11 +397,11 @@ async function runSolve() {
     });
     state.lastWallMs = res.wallMs;
     const kb = formatKb(state.wasmBytes);
-    setWasmStatus("ready", `WASM READY${kb ? " · " + kb : ""} · ${res.wallMs.toFixed(1)} ms`);
-    el.solveTiming.textContent = `WASM: ${res.wallMs.toFixed(2)} ms`;
+    setWasmStatus("ready", `WASM · READY${kb ? " (" + kb + ")" : ""}`);
+    el.solveTiming.textContent = `${res.wallMs.toFixed(2)} ms`;
     renderResponse(res.response);
   } catch (err) {
-    setWasmStatus("error", "WASM · RUNTIME ERROR");
+    setWasmStatus("error", "WASM · ERROR");
     showError("WASM RUNTIME ERROR", err.message || String(err));
   } finally {
     el.runBtn.disabled = false;
@@ -362,11 +411,11 @@ async function runSolve() {
 function showError(title, message) {
   el.errorTitle.textContent = title;
   el.errorBody.textContent = message;
-  el.errorBanner.classList.remove("hidden");
+  el.errorBanner.hidden = false;
 }
 
 function hideError() {
-  el.errorBanner.classList.add("hidden");
+  el.errorBanner.hidden = true;
 }
 
 function renderResponse(resp) {
@@ -389,16 +438,16 @@ function renderResponse(resp) {
     state.selectedPattern = null;
   }
 
-  el.moduleBadge.textContent = `module: ${resp.module}`;
+  el.moduleBadge.textContent = resp.module;
   const st = resp.netlist_stats;
-  el.netlistDims.textContent = `${st.num_gates} gates · ${st.num_nets} nets · ${st.num_flops} DFFs · depth ${st.logic_depth}`;
+  el.netlistDims.textContent = `${st.num_gates}g · ${st.num_flops}ff · depth ${st.logic_depth}`;
 
   renderDrcPanel(resp);
   renderMetrics(resp);
   renderCoverageChart(resp);
   renderBitMatrix(resp);
   renderFaultTable();
-  renderActiveArtifact();
+  renderActiveRightPane();
 }
 
 function renderDrcPanel(resp) {
@@ -407,14 +456,16 @@ function renderDrcPanel(resp) {
 
   if (!drc.applicable) {
     el.drcBadge.className = "verdict-badge verdict-neutral";
-    el.drcBadge.textContent = resp.mode === "pre_cut_scan" ? "PRE-CUT DFT_SCAN" : "COMBINATIONAL";
-    el.drcContent.innerHTML = `<div class="dim-text">No clocked flip-flops instantiated in <code>${escapeHtml(resp.module)}</code>; ATPG evaluated the combinational fault universe directly without inserting scan muxes.</div>`;
+    el.drcBadge.textContent = resp.mode === "pre_cut_scan" ? "PRE-CUT" : "COMBINATIONAL";
+    el.drcMetaInline.textContent = "0 clocked flip-flops";
+    el.drcContent.innerHTML = `<div class="dim-text">Pure combinational module <code>${escapeHtml(resp.module)}</code>; ATPG evaluated directly without scan mux insertion.</div>`;
     return;
   }
 
   if (drc.status === "FAIL") {
     el.drcBadge.className = "verdict-badge verdict-fail";
-    el.drcBadge.textContent = `DRC FAIL (${drc.total_violations})`;
+    el.drcBadge.textContent = `FAIL (${drc.total_violations})`;
+    el.drcMetaInline.textContent = `${drc.total_violations} violation${drc.total_violations === 1 ? "" : "s"} blocking stitch`;
 
     const items = drc.diagnostics
       .map(
@@ -429,13 +480,13 @@ function renderDrcPanel(resp) {
       el.editor.value.includes("u_clk_gate");
 
     const fixButton = canAutoFix
-      ? `<button type="button" id="apply-drc-fix-btn" class="btn-ghost btn-fix btn-sm">Apply Clean Scan Fix (Direct Clock + Sync SDFF)</button>`
+      ? `<button type="button" id="apply-drc-fix-btn" class="btn btn-fix">Apply Clean Scan Fix</button>`
       : "";
 
     el.drcContent.innerHTML = `
       <ul class="drc-violation-list">${items}</ul>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-        <span class="dim-text"><code>Design::stitch</code> refuses to emit broken scan chains while DRC violations remain.</span>
+      <div class="drc-fix-row">
+        <span class="dim-text"><code>Design::stitch</code> halts while scan DRC violations remain.</span>
         ${fixButton}
       </div>
     `;
@@ -452,7 +503,8 @@ function renderDrcPanel(resp) {
   }
 
   el.drcBadge.className = "verdict-badge verdict-pass";
-  el.drcBadge.textContent = `DRC PASS · ${drc.requested_chains} CHAIN${drc.requested_chains === 1 ? "" : "S"}`;
+  el.drcBadge.textContent = `PASS · ${drc.requested_chains}CH`;
+  el.drcMetaInline.textContent = `clk=${drc.clock_net || "clk"} · scan_en · ${drc.shift_cycles} shift cycles/vec`;
 
   const lanesHtml = drc.chains
     .map((ch) => {
@@ -461,13 +513,13 @@ function renderDrcPanel(resp) {
           (f, idx) =>
             `<span class="chain-flop" title="Q net: ${escapeHtml(ch.q_nets[idx])}">${escapeHtml(f)}</span>`
         )
-        .join(`<span class="chain-arrow">&#8594;</span>`);
+        .join(`<span class="chain-arrow">-&gt;</span>`);
       return `
         <div class="chain-lane">
           <span class="chain-port">${escapeHtml(ch.scan_in)}</span>
-          <span class="chain-arrow">&#8594;</span>
+          <span class="chain-arrow">-&gt;</span>
           ${flopsHtml}
-          <span class="chain-arrow">&#8594;</span>
+          <span class="chain-arrow">-&gt;</span>
           <span class="chain-port">${escapeHtml(ch.scan_out)}</span>
           <span class="chain-len-tag">${ch.length} cell${ch.length === 1 ? "" : "s"}</span>
         </div>
@@ -475,69 +527,40 @@ function renderDrcPanel(resp) {
     })
     .join("");
 
-  el.drcContent.innerHTML = `
-    <div class="drc-meta-row">
-      <span>Clock: <strong>${escapeHtml(drc.clock_net || "clk")}</strong> (rising PI)</span>
-      <span>Scan Enable: <strong>scan_en</strong></span>
-      <span>Shift Cycles / Pattern: <strong>${drc.shift_cycles}</strong></span>
-    </div>
-    <div class="chain-lanes">${lanesHtml}</div>
-  `;
+  el.drcContent.innerHTML = `<div class="chain-lanes">${lanesHtml}</div>`;
 }
 
 function renderMetrics(resp) {
   if (resp.drc_failed || !resp.summary) {
     el.mCoverage.textContent = "HALTED";
-    el.mCoverage.className = "metric-value accent-red";
-    el.mEfficiency.textContent = "Scan DRC blocked stitching";
+    el.mCoverage.className = "tele-val accent-red";
+    el.mEfficiency.textContent = "";
     el.mUniverse.textContent = "-- / --";
-    el.mCollapseRatio.textContent = "Fix DRC violations to run ATPG";
     el.mDetected.textContent = "--";
-    el.mRawInferred.textContent = "--";
     el.mRedundant.textContent = "--";
-    el.mSatStats.textContent = "CDCL-SAT idle";
     el.mAborted.textContent = "--";
-    el.mAborted.className = "metric-value";
-    el.mTargets.textContent = "Targets queried: 0";
+    el.mAborted.className = "tele-val";
     el.mPatterns.textContent = "0";
-    el.mCompactionDelta.textContent = "No scan vectors generated";
     return;
   }
 
   const s = resp.summary;
-  el.mCoverage.className = "metric-value accent-cyan";
+  el.mCoverage.className = "tele-val accent-cyan";
   el.mCoverage.textContent = `${s.fault_coverage_pct.toFixed(2)}%`;
-  el.mEfficiency.textContent = `Test efficiency: ${s.test_efficiency_pct.toFixed(2)}%`;
+  el.mEfficiency.textContent = `(eff ${s.test_efficiency_pct.toFixed(2)}%)`;
 
   el.mUniverse.textContent = `${s.collapsed_faults} / ${s.total_faults}`;
-  el.mCollapseRatio.textContent = `${s.collapse_ratio_pct.toFixed(1)}% retained after collapse`;
-
   el.mDetected.textContent = String(s.detected);
-  el.mRawInferred.textContent = `${s.inferred_raw_detected} / ${s.total_faults} raw covered`;
-
   el.mRedundant.textContent = String(s.redundant);
-  el.mSatStats.textContent = `SAT miter calls: ${s.sat_fallbacks} (${s.sat_detected} SAT, ${Math.max(0, s.sat_fallbacks - s.sat_detected - s.aborted)} UNSAT)`;
-
   el.mAborted.textContent = String(s.aborted);
-  el.mAborted.className = s.aborted > 0 ? "metric-value accent-red" : "metric-value";
-  el.mTargets.textContent = `Generator targets: ${s.targets_evaluated}`;
-
+  el.mAborted.className = s.aborted > 0 ? "tele-val accent-red" : "tele-val";
   el.mPatterns.textContent = String(s.pattern_count);
-  if (state.compact) {
-    const saved = Math.max(0, s.uncompacted_cubes - s.pattern_count);
-    el.mCompactionDelta.textContent =
-      saved > 0
-        ? `Compacted from ${s.uncompacted_cubes} merged cubes (-${saved})`
-        : `${s.uncompacted_cubes} merged cubes (minimal)`;
-  } else {
-    el.mCompactionDelta.textContent = "Uncompacted (1 vector / target)";
-  }
 }
 
 function renderCoverageChart(resp) {
   if (resp.drc_failed || !resp.summary || !resp.patterns || resp.patterns.length === 0) {
     const msg = resp.drc_failed
-      ? "Resolve scan DRC violations on the left to run fault simulation and plot the coverage curve."
+      ? "Resolve scan DRC violations above to run 64-way bit-parallel fault simulation."
       : "No detectable faults generated patterns for this netlist.";
     el.chartWrap.innerHTML = `<div class="chart-empty">${escapeHtml(msg)}</div>`;
     return;
@@ -546,11 +569,11 @@ function renderCoverageChart(resp) {
   const pats = resp.patterns;
   const s = resp.summary;
   const W = 640;
-  const H = 206;
-  const padL = 46;
-  const padR = 18;
-  const padT = 18;
-  const padB = 34;
+  const H = 172;
+  const padL = 44;
+  const padR = 16;
+  const padT = 14;
+  const padB = 28;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
@@ -565,26 +588,25 @@ function renderCoverageChart(resp) {
     .map((pct) => {
       const y = yForPct(pct).toFixed(1);
       return `
-        <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#232a36" stroke-width="1"/>
-        <text x="${padL - 8}" y="${Number(y) + 3.5}" text-anchor="end" fill="#8d97a5" font-family="ui-monospace, monospace" font-size="10">${pct}%</text>
+        <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="${PALETTE.night700}" stroke-width="1"/>
+        <text x="${padL - 7}" y="${Number(y) + 3.5}" text-anchor="end" fill="${PALETTE.fog400}" font-family="var(--mono)" font-size="10">${pct}%</text>
       `;
     })
     .join("");
 
-  // Show testable ceiling line when proven redundant faults exist
   let ceilingHtml = "";
   if (s.redundant > 0 && s.collapsed_faults > 0) {
     const maxTestablePct = ((s.collapsed_faults - s.redundant) / s.collapsed_faults) * 100;
     const cy = yForPct(maxTestablePct).toFixed(1);
     ceilingHtml = `
-      <line x1="${padL}" y1="${cy}" x2="${W - padR}" y2="${cy}" stroke="#ffa028" stroke-width="1.2" stroke-dasharray="5,4"/>
-      <text x="${W - padR - 4}" y="${Number(cy) - 5}" text-anchor="end" fill="#ffa028" font-family="ui-monospace, monospace" font-size="9.5">
-        Max testable ceiling (${maxTestablePct.toFixed(1)}% · ${s.redundant} proven redundant)
+      <line x1="${padL}" y1="${cy}" x2="${W - padR}" y2="${cy}" stroke="${PALETTE.orange}" stroke-width="1.2" stroke-dasharray="5,4"/>
+      <text x="${W - padR - 4}" y="${Number(cy) - 4}" text-anchor="end" fill="${PALETTE.orange}" font-family="var(--mono)" font-size="9.5">
+        Max testable ceiling (${maxTestablePct.toFixed(1)}% · ${s.redundant} redundant)
       </text>
     `;
   }
 
-  const barWidth = Math.max(6, Math.min(26, (plotW / Math.max(1, pats.length)) * 0.46));
+  const barWidth = Math.max(6, Math.min(24, (plotW / Math.max(1, pats.length)) * 0.44));
   const barsHtml = pats
     .map((p, idx) => {
       const cx = xFor(idx);
@@ -592,8 +614,9 @@ function renderCoverageChart(resp) {
       const bx = (cx - barWidth / 2).toFixed(1);
       const by = (padT + plotH - bh).toFixed(1);
       const selected = state.selectedPattern === p.index;
-      const fill = selected ? "#ffa028" : "rgba(255, 160, 40, 0.34)";
-      return `<rect x="${bx}" y="${by}" width="${barWidth.toFixed(1)}" height="${Math.max(1.5, bh).toFixed(1)}" rx="2" fill="${fill}" class="chart-bar" data-pat="${p.index}">
+      const fill = selected ? PALETTE.orange : PALETTE.orangeDim;
+      const opacity = selected ? "1" : "0.55";
+      return `<rect x="${bx}" y="${by}" width="${barWidth.toFixed(1)}" height="${Math.max(1.5, bh).toFixed(1)}" fill="${fill}" fill-opacity="${opacity}" class="chart-bar" data-pat="${p.index}">
         <title>P${p.index}: +${p.newly_detected} newly detected (${p.cumulative_coverage_pct.toFixed(2)}% cumulative)</title>
       </rect>`;
     })
@@ -611,16 +634,16 @@ function renderCoverageChart(resp) {
       const cx = xFor(idx).toFixed(1);
       const cy = yForPct(p.cumulative_coverage_pct).toFixed(1);
       const selected = state.selectedPattern === p.index;
-      const r = selected ? "5.2" : "3.6";
-      const fill = selected ? "#ffa028" : "#3ee0e8";
+      const r = selected ? "4.8" : "3.3";
+      const fill = selected ? PALETTE.orange : PALETTE.cyan;
       const showLabel = idx % labelStep === 0 || idx === pats.length - 1;
       const xLbl = showLabel
-        ? `<text x="${cx}" y="${H - 10}" text-anchor="middle" fill="${selected ? "#ffa028" : "#8d97a5"}" font-family="ui-monospace, monospace" font-size="10">P${p.index}</text>`
+        ? `<text x="${cx}" y="${H - 7}" text-anchor="middle" fill="${selected ? PALETTE.orange : PALETTE.fog400}" font-family="var(--mono)" font-size="9.5">P${p.index}</text>`
         : "";
       return `
         <g class="chart-point-group" data-pat="${p.index}">
-          <circle cx="${cx}" cy="${cy}" r="11" fill="transparent"/>
-          <circle cx="${cx}" cy="${cy}" r="${r}" fill="${fill}" stroke="#0b0e13" stroke-width="1.5"/>
+          <circle cx="${cx}" cy="${cy}" r="10" fill="transparent"/>
+          <circle cx="${cx}" cy="${cy}" r="${r}" fill="${fill}" stroke="${PALETTE.night950}" stroke-width="1.4"/>
           <title>Pattern P${p.index}: ${p.cumulative_coverage_pct.toFixed(2)}% (${p.cumulative_detected}/${s.collapsed_faults} collapsed faults, +${p.newly_detected} new)</title>
           ${xLbl}
         </g>
@@ -630,17 +653,11 @@ function renderCoverageChart(resp) {
 
   el.chartWrap.innerHTML = `
     <svg viewBox="0 0 ${W} ${H}" class="coverage-svg" role="img" aria-label="Cumulative stuck-at fault coverage progression across generated test patterns">
-      <defs>
-        <linearGradient id="cov-area-grad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#3ee0e8" stop-opacity="0.22"/>
-          <stop offset="100%" stop-color="#3ee0e8" stop-opacity="0.01"/>
-        </linearGradient>
-      </defs>
       ${gridLines}
       ${ceilingHtml}
-      <polygon points="${areaPoints}" fill="url(#cov-area-grad)"/>
+      <polygon points="${areaPoints}" fill="${PALETTE.cyan}" fill-opacity="0.1"/>
       ${barsHtml}
-      <polyline points="${polyPoints}" fill="none" stroke="#3ee0e8" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round"/>
+      <polyline points="${polyPoints}" fill="none" stroke="${PALETTE.cyan}" stroke-width="2.1"/>
       ${dotsHtml}
     </svg>
   `;
@@ -656,7 +673,15 @@ function renderCoverageChart(resp) {
 function renderBitMatrix(resp) {
   if (resp.drc_failed || !resp.patterns || resp.patterns.length === 0) {
     el.matrixWrap.innerHTML = `<div class="chart-empty">No pattern vectors to display.</div>`;
+    el.jumpFaultsChip.hidden = true;
     return;
+  }
+
+  if (state.selectedPattern !== null) {
+    el.jumpFaultsChip.textContent = `Filter: P${state.selectedPattern} -> View Faults`;
+    el.jumpFaultsChip.hidden = false;
+  } else {
+    el.jumpFaultsChip.hidden = true;
   }
 
   const inputs = resp.inputs || [];
@@ -705,9 +730,7 @@ function renderBitMatrix(resp) {
             kind: entry.inp.kind,
             divider
           });
-          const label = entry.inp.flop
-            ? `${entry.inp.name}`
-            : entry.inp.name;
+          const label = entry.inp.name;
           const tip = entry.inp.flop
             ? `Scan flop ${entry.inp.flop} (chain ${entry.inp.chain}, pos ${entry.inp.pos}), Q=${entry.inp.name}`
             : `Primary input ${entry.inp.name}`;
@@ -779,17 +802,17 @@ function togglePatternSelection(patIdx) {
 function renderFaultTable() {
   const resp = state.lastResult;
   if (!resp || resp.drc_failed || !resp.faults) {
-    el.faultCountLabel.textContent = "0 representatives";
-    el.clearPatternChip.classList.add("hidden");
+    el.faultCountLabel.textContent = "(0)";
+    el.clearPatternChip.hidden = true;
     el.faultTbody.innerHTML = `<tr><td colspan="6" class="chart-empty">No collapsed fault universe available until scan DRC passes.</td></tr>`;
     return;
   }
 
   if (state.selectedPattern !== null) {
-    el.clearPatternChip.textContent = `First detected by P${state.selectedPattern} ×`;
-    el.clearPatternChip.classList.remove("hidden");
+    el.clearPatternChip.textContent = `First detected by P${state.selectedPattern} x`;
+    el.clearPatternChip.hidden = false;
   } else {
-    el.clearPatternChip.classList.add("hidden");
+    el.clearPatternChip.hidden = true;
   }
 
   const allFaults = resp.faults;
@@ -828,8 +851,8 @@ function renderFaultTable() {
 
   el.faultCountLabel.textContent =
     filtered.length === allFaults.length
-      ? `${allFaults.length} representatives`
-      : `${filtered.length} of ${allFaults.length} shown`;
+      ? `(${allFaults.length})`
+      : `(${filtered.length}/${allFaults.length})`;
 
   if (filtered.length === 0) {
     el.faultTbody.innerHTML = `<tr><td colspan="6" class="chart-empty">No collapsed faults match the active filter.</td></tr>`;
@@ -872,13 +895,24 @@ function renderFaultTable() {
   });
 }
 
-function activeArtifactContent() {
+function activeCodeContent() {
   const resp = state.lastResult;
-  if (!resp) {
-    return { filename: "design.v", meta: "", text: "" };
+  const mod = (resp && resp.module) || state.presetId || "design";
+
+  if (state.rightTab === "input") {
+    const preset = PRESETS[state.presetId];
+    return {
+      filename: `${mod}.v`,
+      meta: preset ? preset.description : "Mapped structural Verilog input (Cmd/Ctrl+Enter to run).",
+      text: el.editor.value
+    };
   }
-  const mod = resp.module || "design";
-  if (state.activeTab === "stitched") {
+
+  if (!resp) {
+    return { filename: "design.v", meta: "Run Scan + ATPG to generate hardware artifacts.", text: "" };
+  }
+
+  if (state.rightTab === "stitched") {
     const isScan = resp.mode === "full_scan" && !resp.drc_failed;
     return {
       filename: isScan ? `${mod}_stitched.v` : `${mod}_netlist.v`,
@@ -888,14 +922,15 @@ function activeArtifactContent() {
       text: resp.stitched_verilog || ""
     };
   }
-  if (state.activeTab === "testbench") {
+
+  if (state.rightTab === "testbench") {
     return {
       filename: `${mod}_tb.v`,
       meta: `Replay locally: iverilog -o replay ${mod}_stitched.v ${mod}_tb.v && vvp -N replay`,
       text: resp.testbench_verilog || ""
     };
   }
-  // chainmap / coverage json
+
   let jsonText = resp.chain_map_json || "";
   if (!jsonText && resp.summary) {
     jsonText = JSON.stringify(
@@ -927,10 +962,12 @@ function activeArtifactContent() {
   };
 }
 
-function renderActiveArtifact() {
-  const art = activeArtifactContent();
-  el.artifactMeta.textContent = art.meta;
-  el.artifactCode.textContent = art.text;
+function renderActiveRightPane() {
+  const art = activeCodeContent();
+  el.codeMetaBar.textContent = art.meta;
+  if (state.rightTab !== "input") {
+    el.artifactCode.textContent = art.text;
+  }
 }
 
 function selectPreset(presetId) {
@@ -940,13 +977,16 @@ function selectPreset(presetId) {
   state.selectedPattern = null;
   state.scanChains = preset.defaultChains;
 
-  document.querySelectorAll(".preset-card").forEach((btn) => {
+  document.querySelectorAll(".preset-pill").forEach((btn) => {
     btn.classList.toggle("active", btn.getAttribute("data-preset") === presetId);
   });
   syncChainButtons();
-  el.presetDesc.textContent = preset.description;
   el.editor.value = preset.verilog;
   updateLineGutter();
+  renderActiveRightPane();
+  if (presetId === "scan_drc_violation") {
+    switchLeftTab("matrix");
+  }
   runSolve();
 }
 
@@ -962,9 +1002,7 @@ function syncChainButtons() {
 function syncCompactButton() {
   el.compactToggle.classList.toggle("active", state.compact);
   el.compactToggle.setAttribute("aria-pressed", String(state.compact));
-  el.compactLabel.textContent = state.compact
-    ? "ON (Dynamic + Reverse)"
-    : "OFF (Single-Target)";
+  el.compactLabel.textContent = state.compact ? "COMPACT: ON" : "COMPACT: OFF";
 }
 
 function wireEvents() {
@@ -996,6 +1034,22 @@ function wireEvents() {
   el.runBtn.addEventListener("click", () => {
     state.selectedPattern = null;
     runSolve();
+  });
+
+  el.leftTabBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      switchLeftTab(btn.getAttribute("data-left-tab"));
+    });
+  });
+
+  el.rightTabBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      switchRightTab(btn.getAttribute("data-right-tab"));
+    });
+  });
+
+  el.jumpFaultsChip.addEventListener("click", () => {
+    switchLeftTab("faults");
   });
 
   el.editor.addEventListener("input", updateLineGutter);
@@ -1041,20 +1095,8 @@ function wireEvents() {
     renderFaultTable();
   });
 
-  document.querySelectorAll(".tab-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.activeTab = btn.getAttribute("data-tab");
-      document.querySelectorAll(".tab-btn").forEach((b) => {
-        const active = b === btn;
-        b.classList.toggle("active", active);
-        b.setAttribute("aria-selected", String(active));
-      });
-      renderActiveArtifact();
-    });
-  });
-
   el.copyBtn.addEventListener("click", async () => {
-    const art = activeArtifactContent();
+    const art = activeCodeContent();
     try {
       await navigator.clipboard.writeText(art.text);
       const orig = el.copyBtn.textContent;
@@ -1068,7 +1110,7 @@ function wireEvents() {
   });
 
   el.downloadBtn.addEventListener("click", () => {
-    const art = activeArtifactContent();
+    const art = activeCodeContent();
     const blob = new Blob([art.text], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -1087,11 +1129,11 @@ async function boot() {
   initWorker();
 
   const initial = PRESETS[state.presetId];
-  el.presetDesc.textContent = initial.description;
   el.editor.value = initial.verilog;
   updateLineGutter();
   syncChainButtons();
   syncCompactButton();
+  renderActiveRightPane();
 
   try {
     const ready = await callWorker("init", {});
