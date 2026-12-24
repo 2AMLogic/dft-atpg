@@ -21,6 +21,7 @@ use dft_atpg::fault::{
 };
 use dft_atpg::scan::{Design, Diagnostic, Diagnostics, Stitched};
 use dft_atpg::sim::{BatchReport, FaultSimulator, Pattern, Tri};
+use dft_atpg::verilog_name::is_plain_name;
 
 use crate::json::JsonWriter;
 use crate::verilog_seq::{parse_structural_module, ParsedModule};
@@ -666,7 +667,7 @@ fn group_ports(names: &[String]) -> Vec<GroupedPort> {
         if let Some((base, idx_part)) = name.rsplit_once('[') {
             if let Some(digits) = idx_part.strip_suffix(']') {
                 if !base.is_empty()
-                    && is_plain_ident(base)
+                    && is_plain_name(base)
                     && !digits.is_empty()
                     && digits.bytes().all(|b| b.is_ascii_digit())
                 {
@@ -688,22 +689,14 @@ fn group_ports(names: &[String]) -> Vec<GroupedPort> {
         groups.push(GroupedPort {
             base: name.clone(),
             width: 1,
-            escaped: !is_plain_ident(name),
+            escaped: !is_plain_name(name),
         });
     }
     groups
 }
 
-fn is_plain_ident(s: &str) -> bool {
-    let mut chars = s.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
-}
-
 fn fmt_ident(name: &str) -> String {
-    if is_plain_ident(name) {
+    if is_plain_name(name) {
         name.to_owned()
     } else {
         format!("\\{name} ")
@@ -891,7 +884,7 @@ fn render_combinational_testbench(
     let in_groups = group_ports(&pi_names);
     let out_groups = group_ports(&po_names);
 
-    let tb_mod = if is_plain_ident(module) {
+    let tb_mod = if is_plain_name(module) {
         format!("{module}_tb")
     } else {
         "comb_replay_tb".to_owned()
@@ -1999,5 +1992,34 @@ endmodule
         assert!(json.contains("\"ok\":false"), "{json}");
         assert!(json.contains("\"error_kind\":\"verilog_error\""), "{json}");
         assert!(json.contains("unsupported cell `UNKNOWN`"), "{json}");
+    }
+
+    #[test]
+    fn keyword_named_net_is_emitted_as_an_escaped_identifier() {
+        let verilog = r#"module m(a, \wire , y);
+  input a;
+  input \wire ;
+  output y;
+  AND u1 (.A(a), .B(\wire ), .Y(y));
+endmodule
+"#;
+        let json = run_workbench(&payload(2, true, verilog));
+        assert!(json.contains("\"ok\":true"), "{json}");
+        assert!(json.contains(r"module m (a, \\wire , y);\n"), "{json}");
+        assert!(json.contains(r"    . \\wire (tb_in_1),\n"), "{json}");
+
+        let ParsedModule::Combinational {
+            module, netlist, ..
+        } = parse_structural_module(verilog).expect("parse")
+        else {
+            panic!("expected combinational");
+        };
+        let artifacts = execute_atpg(&netlist, true);
+        let nl_v = render_combinational_verilog(&module, &netlist);
+        let tb_v = render_combinational_testbench(&module, &netlist, &artifacts);
+        assert!(nl_v.contains("module m (a, \\wire , y);\n"), "{nl_v}");
+        assert!(nl_v.contains("  input wire \\wire ;\n"), "{nl_v}");
+        assert!(nl_v.contains("  assign y = a & \\wire ;\n"), "{nl_v}");
+        verify_icarus_replay(&nl_v, &tb_v);
     }
 }
