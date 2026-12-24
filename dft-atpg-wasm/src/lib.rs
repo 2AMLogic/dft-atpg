@@ -13,11 +13,11 @@ pub mod verilog_seq;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-use dft_atpg::atpg::{Fill, Flow, Status, Summary};
+use dft_atpg::atpg::{Fill, Flow, Status, TestSet};
 use dft_atpg::export::{Expect, Pattern as ExportPattern, Testbench};
 use dft_atpg::fault::{
-    CollapsedFaults, Driver, FaultCoverage, FaultSite, GateKind, NetId, Netlist, NetlistBuilder,
-    PinId, ScanCellId, Sink, StuckAtFault,
+    Driver, FaultSite, GateKind, NetId, Netlist, NetlistBuilder, PinId, ScanCellId, Sink,
+    StuckAtFault,
 };
 use dft_atpg::scan::{Design, Diagnostic, Diagnostics, Stitched};
 use dft_atpg::sim::{BatchReport, FaultSimulator, Pattern, Tri};
@@ -185,15 +185,7 @@ struct OutputMeta {
 }
 
 struct AtpgArtifacts {
-    faults: CollapsedFaults,
-    patterns: Vec<Pattern>,
-    statuses: Vec<Status>,
-    summary: Summary,
-    coverage: FaultCoverage,
-    targets_evaluated: usize,
-    uncompacted_cubes: usize,
-    sat_fallbacks: u64,
-    sat_detected: u64,
+    test_set: TestSet,
     batch_reports: Vec<BatchReport>,
     detecting_pattern: HashMap<StuckAtFault, usize>,
     newly_detected_per_pattern: Vec<usize>,
@@ -453,26 +445,11 @@ fn execute_atpg(netlist: &Netlist, compact_enabled: bool) -> AtpgArtifacts {
     } else {
         flow.fill(Fill::Zero).compaction(false).run()
     };
-    let patterns = test_set.patterns().to_vec();
-    let statuses = test_set.statuses().to_vec();
-    let summary = test_set.summary();
-    let coverage = test_set.coverage();
-    let counters = test_set.counters();
-    let faults = test_set.faults().clone();
-
     let (batch_reports, detecting_pattern, newly_detected_per_pattern) =
-        replay_for_curve(netlist, &patterns);
+        replay_for_curve(netlist, test_set.patterns());
 
     AtpgArtifacts {
-        faults,
-        patterns,
-        statuses,
-        summary,
-        coverage,
-        targets_evaluated: counters.targets,
-        uncompacted_cubes: counters.cubes,
-        sat_fallbacks: counters.generator.sat_fallbacks,
-        sat_detected: counters.generator.sat_detected,
+        test_set,
         batch_reports,
         detecting_pattern,
         newly_detected_per_pattern,
@@ -517,7 +494,8 @@ fn build_scan_testbench(
     capture_nl: &Netlist,
     artifacts: &AtpgArtifacts,
 ) -> Result<String, (&'static str, String)> {
-    if artifacts.patterns.is_empty() {
+    let patterns = artifacts.test_set.patterns();
+    if patterns.is_empty() {
         return Ok(
             "// No detectable stuck-at faults generated test patterns for scan replay.\n"
                 .to_owned(),
@@ -533,8 +511,8 @@ fn build_scan_testbench(
         .map(|c| c.length())
         .collect();
 
-    let mut export_patterns = Vec::with_capacity(artifacts.patterns.len());
-    for (p_idx, pat) in artifacts.patterns.iter().enumerate() {
+    let mut export_patterns = Vec::with_capacity(patterns.len());
+    for (p_idx, pat) in patterns.iter().enumerate() {
         let vals = pat.values();
         let inputs: Vec<bool> = vals[..num_pis].iter().map(|&v| v == Tri::One).collect();
 
@@ -772,7 +750,8 @@ fn render_combinational_testbench(
     netlist: &Netlist,
     artifacts: &AtpgArtifacts,
 ) -> String {
-    if artifacts.patterns.is_empty() {
+    let patterns = artifacts.test_set.patterns();
+    if patterns.is_empty() {
         return "// No detectable stuck-at faults generated test patterns for combinational replay.\n"
             .to_owned();
     }
@@ -841,7 +820,7 @@ fn render_combinational_testbench(
 
     let _ = writeln!(out, "  initial begin");
     let mut comparisons = 0usize;
-    for (p_idx, pat) in artifacts.patterns.iter().enumerate() {
+    for (p_idx, pat) in patterns.iter().enumerate() {
         let _ = writeln!(out, "    // Pattern {p_idx}");
         let vals = pat.values();
         let mut in_cursor = 0usize;
@@ -880,7 +859,7 @@ fn render_combinational_testbench(
     let _ = writeln!(
         out,
         "    $display(\"pass: {} patterns, {} comparisons\");",
-        artifacts.patterns.len(),
+        patterns.len(),
         comparisons
     );
     let _ = writeln!(out, "    $finish;");
@@ -1147,7 +1126,10 @@ fn write_success_json(
     w.raw("},");
 
     // Summary
-    let sum = artifacts.summary;
+    let test_set = &artifacts.test_set;
+    let sum = test_set.summary();
+    let counters = test_set.counters();
+    let coverage = test_set.coverage();
     w.key("summary");
     w.raw("{");
     w.key("total_faults");
@@ -1157,10 +1139,10 @@ fn write_success_json(
     w.usize(sum.collapsed_faults);
     w.raw(",");
     w.key("collapse_ratio_pct");
-    w.f64_4(artifacts.faults.retention_ratio() * 100.0);
+    w.f64_4(test_set.faults().retention_ratio() * 100.0);
     w.raw(",");
     w.key("inferred_raw_detected");
-    w.usize(artifacts.coverage.inferred_raw_detections);
+    w.usize(coverage.inferred_raw_detections);
     w.raw(",");
     w.key("detected");
     w.usize(sum.detected);
@@ -1181,16 +1163,16 @@ fn write_success_json(
     w.usize(sum.pattern_count);
     w.raw(",");
     w.key("uncompacted_cubes");
-    w.usize(artifacts.uncompacted_cubes);
+    w.usize(counters.cubes);
     w.raw(",");
     w.key("targets_evaluated");
-    w.usize(artifacts.targets_evaluated);
+    w.usize(counters.targets);
     w.raw(",");
     w.key("sat_fallbacks");
-    w.u64(artifacts.sat_fallbacks);
+    w.u64(counters.generator.sat_fallbacks);
     w.raw(",");
     w.key("sat_detected");
-    w.u64(artifacts.sat_detected);
+    w.u64(counters.generator.sat_detected);
     w.raw("},");
 
     // Inputs metadata
@@ -1264,15 +1246,15 @@ fn write_success_json(
     w.raw("],");
 
     // Patterns & cumulative fault-drop curve
-    let total_patterns = artifacts.patterns.len();
+    let total_patterns = test_set.patterns().len();
     let exported_patterns = total_patterns.min(MAX_PATTERNS_EXPORTED);
     let num_outputs = netlist.combinational_outputs().len();
     let mut cumulative = 0usize;
 
     w.key("patterns");
     w.raw("[");
-    for (p_idx, pat) in artifacts
-        .patterns
+    for (p_idx, pat) in test_set
+        .patterns()
         .iter()
         .enumerate()
         .take(exported_patterns)
@@ -1333,18 +1315,18 @@ fn write_success_json(
 
     // Collapsed fault table
     let mut class_sizes: HashMap<StuckAtFault, usize> =
-        HashMap::with_capacity(artifacts.faults.collapsed_count());
-    for mapping in artifacts.faults.mappings() {
+        HashMap::with_capacity(test_set.faults().collapsed_count());
+    for mapping in test_set.faults().mappings() {
         *class_sizes.entry(mapping.representative).or_insert(0) += 1;
     }
 
-    let reps = artifacts.faults.representatives();
+    let reps = test_set.faults().representatives();
     let exported_faults = reps.len().min(MAX_FAULT_ROWS);
     w.key("faults");
     w.raw("[");
     for (idx, (&rep, &status)) in reps
         .iter()
-        .zip(&artifacts.statuses)
+        .zip(test_set.statuses())
         .enumerate()
         .take(exported_faults)
     {
@@ -1790,14 +1772,18 @@ endmodule
         let (capture_nl, _, _) = build_capture_netlist(&design, &stitched).expect("capture nl");
         let compacted = execute_atpg(&capture_nl, true);
         let uncompacted = execute_atpg(&capture_nl, false);
-        assert_eq!(uncompacted.uncompacted_cubes, uncompacted.patterns.len());
-        assert_eq!(compacted.summary.fault_coverage_pct(), 100.0);
-        assert_eq!(uncompacted.summary.fault_coverage_pct(), 100.0);
+        let (compacted_set, uncompacted_set) = (&compacted.test_set, &uncompacted.test_set);
+        assert_eq!(
+            uncompacted_set.counters().cubes,
+            uncompacted_set.patterns().len()
+        );
+        assert_eq!(compacted_set.summary().fault_coverage_pct(), 100.0);
+        assert_eq!(uncompacted_set.summary().fault_coverage_pct(), 100.0);
         assert!(
-            compacted.patterns.len() < uncompacted.patterns.len(),
+            compacted_set.patterns().len() < uncompacted_set.patterns().len(),
             "compacted={} vs uncompacted={}",
-            compacted.patterns.len(),
-            uncompacted.patterns.len()
+            compacted_set.patterns().len(),
+            uncompacted_set.patterns().len()
         );
 
         let tb_v = build_scan_testbench(&stitched, &capture_nl, &compacted).expect("scan tb");
@@ -1821,8 +1807,8 @@ endmodule
             panic!("expected combinational");
         };
         let artifacts = execute_atpg(&netlist, true);
-        assert_eq!(artifacts.summary.redundant, 2);
-        assert!(artifacts.sat_fallbacks >= 2);
+        assert_eq!(artifacts.test_set.summary().redundant, 2);
+        assert!(artifacts.test_set.counters().generator.sat_fallbacks >= 2);
         let nl_v = render_combinational_verilog(&module, &netlist);
         let tb_v = render_combinational_testbench(&module, &netlist, &artifacts);
         verify_icarus_replay(&nl_v, &tb_v);
@@ -1838,14 +1824,18 @@ endmodule
         };
         let compacted = execute_atpg(&netlist, true);
         let uncompacted = execute_atpg(&netlist, false);
-        assert_eq!(uncompacted.uncompacted_cubes, uncompacted.patterns.len());
-        assert_eq!(compacted.summary.fault_coverage_pct(), 100.0);
-        assert_eq!(compacted.summary.aborted, 0);
+        let (compacted_set, uncompacted_set) = (&compacted.test_set, &uncompacted.test_set);
+        assert_eq!(
+            uncompacted_set.counters().cubes,
+            uncompacted_set.patterns().len()
+        );
+        assert_eq!(compacted_set.summary().fault_coverage_pct(), 100.0);
+        assert_eq!(compacted_set.summary().aborted, 0);
         assert!(
-            compacted.patterns.len() < uncompacted.patterns.len(),
+            compacted_set.patterns().len() < uncompacted_set.patterns().len(),
             "compacted={} vs uncompacted={}",
-            compacted.patterns.len(),
-            uncompacted.patterns.len()
+            compacted_set.patterns().len(),
+            uncompacted_set.patterns().len()
         );
         let nl_v = render_combinational_verilog(&module, &netlist);
         let tb_v = render_combinational_testbench(&module, &netlist, &compacted);
