@@ -134,6 +134,8 @@ use lexer::{Constant, Tokens};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+pub use lexer::{tokenize_verilog, VerilogToken};
+
 /// The first unsupported construct, invalid declaration or graph error.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VerilogError {
@@ -246,13 +248,6 @@ struct Parser<'a> {
 
 /// Parse and validate the [documented mapped Verilog subset](self).
 pub fn parse_verilog(source: &str) -> Result<Netlist, VerilogError> {
-    if source.len() > 16 * 1024 * 1024 {
-        return Err(VerilogError::Syntax {
-            line: 1,
-            column: 1,
-            message: "module source exceeds 16 MiB".into(),
-        });
-    }
     Parser {
         tokens: Tokens::new(source)?,
         builder: NetlistBuilder::new(),
