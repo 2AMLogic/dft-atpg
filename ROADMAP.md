@@ -39,8 +39,10 @@ has been measured, so none is claimed
 `README.md` still says "seed skeleton only", which predates the solver.
 
 The five plan milestones are tracked by three epics: #1 (milestone 1), #2
-(milestone 2) and #3 (milestones 3 and 5, stuck-at scope). Milestone 4 has no
-issue.
+(milestone 2) and #3 (milestones 3 and 5, stuck-at scope). Milestone 4 is
+started: #53 adds transition faults and launch-on-capture two-frame fault
+simulation. Its pattern generation, launch on shift and slack weighting have
+no issue yet.
 
 ## Now
 
@@ -85,8 +87,10 @@ Then milestone 2 (#2), stuck-at ATPG:
   - Milestone 3's check of non-scan equivalence through
     `formal-lec`-compatible miters. #13 tests behaviour with scan disabled by
     simulation on a fixture.
-  - Milestone 4: launch-on-capture and launch-on-shift transition-delay ATPG,
-    with optional `chronos` slack-weighted small-delay prioritisation.
+  - Milestone 4, started by #53 (transition faults and launch-on-capture
+    two-frame fault simulation): launch-on-capture and launch-on-shift
+    transition-delay ATPG, with optional `chronos` slack-weighted
+    small-delay prioritisation.
   - Milestone 5's IEEE 1450 STIL export, parallel-load scan testbenches, the
     `iapyx` oracle run, and the fault dictionary / backtrace diagnosis.
 
@@ -126,7 +130,7 @@ Ruled out by [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`CLAUDE.md`](CLAUDE.md):
 
 ## Open direction questions
 
-1. Milestone 4 (launch-on-capture and launch-on-shift transition-delay ATPG) has no issue. Should it be filed now so it can be designed alongside the stuck-at engine, or held until the stuck-at flow passes its external oracle check in #15?
+1. Milestone 4 (launch-on-capture and launch-on-shift transition-delay ATPG) now has #53, filed once #15 had closed, for the fault list and the two-frame simulator. Do launch on shift and `chronos` slack weighting follow in one issue or in separate ones?
 2. Milestone 5 names IEEE 1450 STIL export, parallel-load testbenches and a fault dictionary / backtrace diagnosis locator, but #3 covers only serial Verilog replay. Which of the three comes first after #15, and is diagnosis in scope for the first usable release?
 3. Milestone 3 says scan insertion is verified "via `formal-lec`-compatible miters", while #13 accepts on simulation of a fixture. Is the miter check a required follow-up to #13, and which miter format does it target?
 4. The README names both `iapyx` and Icarus Verilog as oracles, but every filed oracle test (#14, #15) uses only `iverilog`/`vvp`. Is an `iapyx` fault-injected run required before a milestone is called done, or is Icarus alone sufficient for now?

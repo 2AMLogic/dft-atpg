@@ -1,0 +1,313 @@
+//! Two-frame launch-on-capture simulation of transition faults.
+//!
+//! A transition fault delays one edge of a signal, so no single frame of
+//! the combinational logic shows it: the test must *launch* the change
+//! and then *capture* its effect. A [`TransitionSimulator`] reads each
+//! [`Pattern`] as the launch frame and derives the capture frame from it,
+//! in the launch-on-capture scheme of J. Savir and S. Patil, "Broad-side
+//! delay test", IEEE Transactions on Computer-Aided Design 13(8), 1994.
+//! Provenance: original construction from first principles.
+//!
+//! - **Frame 1** applies the pattern: its primary inputs on the primary
+//!   input nets and its scanned-in state on the scan cell outputs. Nothing
+//!   is observed in frame 1. The value the good circuit holds at a scan
+//!   cell's data input is the state that cell captures.
+//! - **Frame 2** holds the primary inputs of frame 1 and drives each scan
+//!   cell output with the state its cell captured. Its values at the
+//!   primary outputs and at the scan cell data inputs, the pins of
+//!   [`combinational_outputs`](Netlist::combinational_outputs), are the
+//!   response of the test.
+//!
+//! A slow-to-rise fault at a site is definitely detected by a pattern when
+//! the site is a definite 0 in frame 1 and frame 2 definitely detects the
+//! site stuck at 0; slow-to-fall is the mirror case with 1. The value the
+//! site must hold in frame 1 is the one it is kept at when the edge is
+//! missed. An X in frame 1 launches nothing, and an X compared in frame 2
+//! is never a detection, as in the stuck-at simulator. A reported
+//! detection therefore holds under every 0/1 completion of the pattern.
+//!
+//! Both frames run through the ordinary [`FaultSimulator`]: frame 1
+//! fault-free, for its good value at every net, and frame 2 with the
+//! [`stuck-at`](TransitionFault::stuck_at) fault each active transition
+//! fault amounts to. A transition fault a batch detects is recorded at its
+//! first detecting pattern and leaves the worklist, as a stuck-at fault
+//! does.
+//!
+//! ```
+//! use dft_atpg::fault::{FaultSite, GateKind, NetlistBuilder};
+//! use dft_atpg::sim::{Pattern, TransitionSimulator, Tri};
+//!
+//! let mut builder = NetlistBuilder::new();
+//! let (a, q, d, s) = (builder.net("a"), builder.net("q"), builder.net("d"), builder.net("s"));
+//! builder.add_primary_input(a);
+//! builder.add_gate(GateKind::Not, d, &[q]);
+//! builder.add_scan_cell(q, d);
+//! builder.add_gate(GateKind::Or, s, &[a, q]);
+//! builder.add_primary_output(s);
+//! let netlist = builder.build()?;
+//! let slow = FaultSite::Stem(netlist.net_id("s").unwrap()).slow_to_rise();
+//!
+//! // The cell captures `d = NOT q`. With (a, q) = (0, 0), frame 1 leaves
+//! // `s` at 0 and frame 2, with q = 1, raises it to 1: the rise is
+//! // detected. With (1, 0), `s` is already 1 in frame 1: nothing rises.
+//! let mut simulator = TransitionSimulator::with_faults(&netlist, [slow]);
+//! let reports = simulator.simulate(&[
+//!     Pattern::new([Tri::Zero, Tri::Zero]),
+//!     Pattern::new([Tri::One, Tri::Zero]),
+//! ])?;
+//!
+//! assert_eq!(reports[0].captured[0].lane(0), Tri::One);
+//! assert_eq!(reports[0].good_outputs[0].lane(1), Tri::One);
+//! assert_eq!(reports[0].detections[0].lanes, 1 << 0);
+//! assert_eq!(simulator.detections().len(), 1);
+//! assert!(simulator.undetected().is_empty());
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+
+use std::collections::{HashMap, HashSet};
+
+use super::{check_patterns, FaultSimulator, Logic, Pattern, SimulationError};
+use crate::fault::{transition_faults, FaultSite, Netlist, StuckAtFault, TransitionFault};
+
+/// The patterns of one batch that definitely detect one transition fault.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitionFaultLanes {
+    /// The fault.
+    pub fault: TransitionFault,
+    /// Bit `i` is set when the pattern at lane `i` of the batch definitely
+    /// detects the fault. The lanes beyond the batch are clear.
+    pub lanes: u64,
+}
+
+/// The first pattern that definitely detected a transition fault.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitionDetection {
+    /// The fault, which has left the worklist.
+    pub fault: TransitionFault,
+    /// The index of the pattern among all the patterns the simulator has
+    /// been given, in input order.
+    pub pattern: usize,
+}
+
+/// The two frames of one batch of up to 64 patterns and, for every fault
+/// in the worklist when the batch began, the patterns that detected it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitionBatchReport {
+    /// The index of the batch's first pattern among all the patterns the
+    /// simulator has been given, in input order.
+    pub first_pattern: usize,
+    /// How many patterns the batch holds, from 1 to 64.
+    pub patterns: usize,
+    /// The state the good circuit captures in frame 1: its value at every
+    /// scan cell data input, in cell order. The lanes at `patterns` and
+    /// above are X.
+    pub captured: Vec<Logic>,
+    /// The good circuit's value at every observation pin in frame 2, in the
+    /// order of [`Netlist::combinational_outputs`]. The lanes at `patterns`
+    /// and above are X.
+    pub good_outputs: Vec<Logic>,
+    /// Every fault of the worklist when the batch began, in raw order.
+    pub detections: Vec<TransitionFaultLanes>,
+}
+
+/// Simulates a netlist's transition faults over two frames per pattern.
+///
+/// Built by [`new`](TransitionSimulator::new) for the uncollapsed
+/// [`transition_faults`] or by [`with_faults`](TransitionSimulator::with_faults)
+/// for a chosen list. The faults a batch detects leave the worklist when
+/// the batch ends. A netlist without scan cells never detects one: with
+/// the primary inputs held, no site changes between the frames.
+pub struct TransitionSimulator<'a> {
+    netlist: &'a Netlist,
+    /// Evaluates frame 1, fault-free, and keeps its good value of every
+    /// net.
+    launch: FaultSimulator<'a>,
+    active: Vec<TransitionFault>,
+    seen: HashSet<TransitionFault>,
+    detections: Vec<TransitionDetection>,
+    patterns_simulated: usize,
+}
+
+impl<'a> TransitionSimulator<'a> {
+    /// Creates a simulator for every transition fault of `netlist`, uncollapsed.
+    pub fn new(netlist: &'a Netlist) -> Self {
+        Self::with_worklist(netlist, transition_faults(netlist).collect())
+    }
+
+    /// Creates a simulator for `faults` of `netlist`, in raw fault order
+    /// and without repeats.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a fault names a site outside the netlist.
+    pub fn with_faults(
+        netlist: &'a Netlist,
+        faults: impl IntoIterator<Item = TransitionFault>,
+    ) -> Self {
+        let wanted: HashSet<TransitionFault> = faults
+            .into_iter()
+            .inspect(|fault| check_site(netlist, *fault))
+            .collect();
+        let worklist = transition_faults(netlist)
+            .filter(|fault| wanted.contains(fault))
+            .collect();
+        Self::with_worklist(netlist, worklist)
+    }
+
+    fn with_worklist(netlist: &'a Netlist, worklist: Vec<TransitionFault>) -> Self {
+        Self {
+            netlist,
+            launch: FaultSimulator::with_faults(netlist, []),
+            active: worklist,
+            seen: HashSet::new(),
+            detections: Vec::new(),
+            patterns_simulated: 0,
+        }
+    }
+
+    /// Returns the netlist being simulated.
+    pub fn netlist(&self) -> &'a Netlist {
+        self.netlist
+    }
+
+    /// Returns how many patterns the simulator has been given.
+    pub fn patterns_simulated(&self) -> usize {
+        self.patterns_simulated
+    }
+
+    /// Returns every detection so far, in pattern order and, for one
+    /// pattern, in raw fault order.
+    pub fn detections(&self) -> &[TransitionDetection] {
+        &self.detections
+    }
+
+    /// Returns the faults still in the worklist, in raw order.
+    pub fn undetected(&self) -> &[TransitionFault] {
+        &self.active
+    }
+
+    /// Returns whether `fault` was in the worklist and has been detected.
+    pub fn detected(&self, fault: TransitionFault) -> bool {
+        self.seen.contains(&fault)
+    }
+
+    /// Simulates `patterns` in batches of 64, two frames each, and returns
+    /// one report per batch.
+    ///
+    /// An empty slice returns no report. After each batch the faults it
+    /// detected are recorded and dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SimulationError::PatternLength`] for the first pattern
+    /// whose count of input values differs from the netlist's count of
+    /// combinational inputs, before simulating any of them.
+    pub fn simulate(
+        &mut self,
+        patterns: &[Pattern],
+    ) -> Result<Vec<TransitionBatchReport>, SimulationError> {
+        check_patterns(self.netlist, patterns)?;
+        let mut reports = Vec::with_capacity(patterns.len().div_ceil(64));
+        let mut first_pattern = self.patterns_simulated;
+        for chunk in patterns.chunks(64) {
+            reports.push(self.simulate_batch(first_pattern, chunk));
+            first_pattern += chunk.len();
+        }
+        self.patterns_simulated = first_pattern;
+        Ok(reports)
+    }
+
+    /// Runs the two frames of one batch, then records and drops what the
+    /// batch detected.
+    fn simulate_batch(&mut self, first_pattern: usize, chunk: &[Pattern]) -> TransitionBatchReport {
+        let netlist = self.netlist;
+        self.launch
+            .simulate(chunk)
+            .expect("the pattern lengths were checked");
+        let launched = self.launch.good_values();
+
+        let captured: Vec<Logic> = netlist
+            .pseudo_primary_outputs()
+            .iter()
+            .map(|&pin| launched[netlist.pin(pin).net.index()])
+            .collect();
+        let held = netlist.primary_inputs().len();
+        let frame: Vec<Pattern> = (0..chunk.len())
+            .map(|lane| {
+                // The primary inputs of the pattern, then the captured state.
+                let mut values = Vec::with_capacity(netlist.combinational_inputs().len());
+                values.extend_from_slice(&chunk[lane].values()[..held]);
+                values.extend(captured.iter().map(|word| word.lane(lane)));
+                Pattern::new(values)
+            })
+            .collect();
+        let mut capture =
+            FaultSimulator::with_faults(netlist, self.active.iter().map(|fault| fault.stuck_at()));
+        let report = capture
+            .simulate(&frame)
+            .expect("a derived frame has one value per combinational input")
+            .remove(0);
+
+        let stuck: HashMap<StuckAtFault, u64> = report
+            .detections
+            .iter()
+            .map(|lanes| (lanes.fault, lanes.lanes))
+            .collect();
+        let detections: Vec<TransitionFaultLanes> = self
+            .active
+            .iter()
+            .copied()
+            .map(|fault| TransitionFaultLanes {
+                fault,
+                lanes: launch_lanes(netlist, launched, fault) & stuck[&fault.stuck_at()],
+            })
+            .collect();
+
+        let mut firsts: Vec<(usize, usize)> = detections
+            .iter()
+            .enumerate()
+            .filter(|(_, detection)| detection.lanes != 0)
+            .map(|(index, detection)| (detection.lanes.trailing_zeros() as usize, index))
+            .collect();
+        firsts.sort_unstable();
+        for (lane, index) in firsts {
+            let fault = detections[index].fault;
+            self.detections.push(TransitionDetection {
+                fault,
+                pattern: first_pattern + lane,
+            });
+            self.seen.insert(fault);
+        }
+        self.active.retain(|fault| !self.seen.contains(fault));
+
+        TransitionBatchReport {
+            first_pattern,
+            patterns: chunk.len(),
+            captured,
+            good_outputs: report.good_outputs,
+            detections,
+        }
+    }
+}
+
+/// Returns the lanes on which frame 1, whose good values are `launched`,
+/// launches `fault`: its site is definite and holds the value the delayed
+/// edge starts from. A pin reads the value of its net.
+fn launch_lanes(netlist: &Netlist, launched: &[Logic], fault: TransitionFault) -> u64 {
+    let net = match fault.site {
+        FaultSite::Stem(net) => net,
+        FaultSite::Pin(pin) => netlist.pin(pin).net,
+    };
+    let value = launched[net.index()];
+    let holds_one = fault.stuck_at().stuck_at;
+    value.known & if holds_one { value.value } else { !value.value }
+}
+
+/// Panics unless `fault` names a site of `netlist`.
+fn check_site(netlist: &Netlist, fault: TransitionFault) {
+    let in_range = match fault.site {
+        FaultSite::Stem(net) => net.index() < netlist.num_nets(),
+        FaultSite::Pin(pin) => pin.index() < netlist.num_pins(),
+    };
+    assert!(in_range, "site outside the netlist");
+}

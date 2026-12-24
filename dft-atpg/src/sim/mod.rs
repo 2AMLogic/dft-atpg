@@ -24,6 +24,14 @@
 //! the batch detected, in pattern order, and drops those faults from its
 //! worklist, so a later pattern cannot count the same fault again.
 //!
+//! A transition fault is slow to change, so one frame cannot see it.
+//! [`TransitionSimulator`] runs two frames of the same simulator on a
+//! netlist with scan cells, launch on capture: each pattern is the first
+//! frame, the state it captures drives the second, and a transition fault
+//! is detected when the first frame leaves its site at the value the
+//! delayed edge starts from and the second frame detects the stuck-at
+//! fault of that value there.
+//!
 //! ```
 //! use dft_atpg::fault::{FaultSite, GateKind, NetlistBuilder};
 //! use dft_atpg::sim::{FaultSimulator, Pattern, Tri};
@@ -56,6 +64,7 @@
 mod logic;
 #[cfg(test)]
 mod tests;
+mod transition;
 
 use std::collections::HashSet;
 use std::fmt;
@@ -63,6 +72,9 @@ use std::fmt;
 use crate::fault::{CollapsedFaults, FaultSite, GateId, Netlist, PinId, StuckAtFault};
 pub(crate) use logic::evaluate;
 pub use logic::{Logic, Tri};
+pub use transition::{
+    TransitionBatchReport, TransitionDetection, TransitionFaultLanes, TransitionSimulator,
+};
 
 /// One test pattern: the value of every combinational input of a
 /// [`Netlist`], in the order of [`Netlist::combinational_inputs`].
@@ -267,6 +279,14 @@ impl<'a> FaultSimulator<'a> {
         self.seen.contains(&fault)
     }
 
+    /// Returns the good circuit's value of every net on the batch
+    /// simulated last, in net index order. Every net is X before the first
+    /// batch. The lanes beyond a partial batch are X, and injecting a
+    /// fault does not change these values.
+    pub fn good_values(&self) -> &[Logic] {
+        &self.good
+    }
+
     /// Simulates `patterns` in batches of 64 and returns one report per
     /// batch.
     ///
@@ -279,16 +299,7 @@ impl<'a> FaultSimulator<'a> {
     /// whose count of input values differs from the netlist's count of
     /// combinational inputs, before simulating any of them.
     pub fn simulate(&mut self, patterns: &[Pattern]) -> Result<Vec<BatchReport>, SimulationError> {
-        let expected = self.netlist.combinational_inputs().len();
-        for (pattern, values) in patterns.iter().enumerate() {
-            if values.0.len() != expected {
-                return Err(SimulationError::PatternLength {
-                    pattern,
-                    expected,
-                    found: values.0.len(),
-                });
-            }
-        }
+        check_patterns(self.netlist, patterns)?;
         let mut reports = Vec::with_capacity(patterns.len().div_ceil(64));
         let mut first_pattern = self.patterns_simulated;
         for chunk in patterns.chunks(64) {
@@ -406,6 +417,22 @@ impl<'a> FaultSimulator<'a> {
                 detected | good.known & faulty.known & (good.value ^ faulty.value)
             })
     }
+}
+
+/// Checks that every pattern has one value per combinational input of
+/// `netlist`, before anything is simulated.
+fn check_patterns(netlist: &Netlist, patterns: &[Pattern]) -> Result<(), SimulationError> {
+    let expected = netlist.combinational_inputs().len();
+    for (pattern, values) in patterns.iter().enumerate() {
+        if values.0.len() != expected {
+            return Err(SimulationError::PatternLength {
+                pattern,
+                expected,
+                found: values.0.len(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Replaces `inputs` with the effective input words of gate `id`, read
