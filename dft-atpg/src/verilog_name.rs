@@ -149,3 +149,32 @@ pub(crate) const KEYWORDS: [&str; 124] = [
 pub(crate) fn is_keyword(name: &str) -> bool {
     KEYWORDS.binary_search(&name).is_ok()
 }
+
+/// Returns `true` if `name` can be written as it is, as a plain Verilog
+/// identifier: it has the form `is_identifier` accepts and is not a
+/// keyword `is_keyword` reserves. Every other name is legal only as an
+/// escaped identifier (3.7.1), so a net called `wire` is written
+/// `\wire `.
+pub fn is_plain_name(name: &str) -> bool {
+    is_identifier(name) && !is_keyword(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_plain_name, KEYWORDS};
+
+    #[test]
+    fn a_plain_name_is_an_identifier_that_is_not_a_keyword() {
+        for keyword in KEYWORDS {
+            assert!(!is_plain_name(keyword), "{keyword}");
+        }
+        for name in [
+            "a", "Wire", "WIRE", "wire_1", "_x", "x$1", "modul", "module_",
+        ] {
+            assert!(is_plain_name(name), "{name}");
+        }
+        for name in ["", "1a", "$x", "a b", "a[0]", "\\a", "a-b", "a.b", "é"] {
+            assert!(!is_plain_name(name), "{name}");
+        }
+    }
+}
