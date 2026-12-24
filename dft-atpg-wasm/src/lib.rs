@@ -13,7 +13,7 @@ pub mod verilog_seq;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-use dft_atpg::atpg::{Aborted, Atpg, Fill, Flow, Outcome, Status, Summary};
+use dft_atpg::atpg::{Fill, Flow, Status, Summary};
 use dft_atpg::export::{Expect, Pattern as ExportPattern, Testbench};
 use dft_atpg::fault::{
     CollapsedFaults, Driver, FaultCoverage, FaultSite, GateKind, NetId, Netlist, NetlistBuilder,
@@ -444,115 +444,38 @@ fn build_capture_netlist(
 }
 
 fn execute_atpg(netlist: &Netlist, compact_enabled: bool) -> AtpgArtifacts {
-    if compact_enabled {
-        let test_set = Flow::new(netlist).fill(Fill::Random(0)).run();
-        let patterns = test_set.patterns().to_vec();
-        let statuses = test_set.statuses().to_vec();
-        let summary = test_set.summary();
-        let coverage = test_set.coverage();
-        let counters = test_set.counters();
-        let faults = test_set.faults().clone();
-
-        let (batch_reports, detecting_pattern, newly_detected_per_pattern) =
-            replay_for_curve(netlist, &patterns);
-
-        AtpgArtifacts {
-            faults,
-            patterns,
-            statuses,
-            summary,
-            coverage,
-            targets_evaluated: counters.targets,
-            uncompacted_cubes: counters.cubes,
-            sat_fallbacks: counters.generator.sat_fallbacks,
-            sat_detected: counters.generator.sat_detected,
-            batch_reports,
-            detecting_pattern,
-            newly_detected_per_pattern,
-        }
+    // Compacted, the X values of a cube are filled at random once the
+    // cubes are complete. Uncompacted, every test is one pattern with
+    // every X read as 0.
+    let flow = Flow::new(netlist);
+    let test_set = if compact_enabled {
+        flow.fill(Fill::Random(0)).run()
     } else {
-        let faults = CollapsedFaults::new(netlist);
-        let reps = faults.representatives();
-        let mut drop_sim = FaultSimulator::with_faults(netlist, reps.iter().copied());
-        let mut atpg = Atpg::new(netlist);
-        let mut verdicts: Vec<Option<Status>> = vec![None; reps.len()];
-        let mut patterns = Vec::new();
-        let mut targets_evaluated = 0usize;
+        flow.fill(Fill::Zero).compaction(false).run()
+    };
+    let patterns = test_set.patterns().to_vec();
+    let statuses = test_set.statuses().to_vec();
+    let summary = test_set.summary();
+    let coverage = test_set.coverage();
+    let counters = test_set.counters();
+    let faults = test_set.faults().clone();
 
-        for (index, &fault) in reps.iter().enumerate() {
-            if drop_sim.detected(fault) {
-                continue;
-            }
-            targets_evaluated += 1;
-            match atpg.generate(fault) {
-                Outcome::Detected(cube) => {
-                    let filled = Pattern::new(
-                        cube.values()
-                            .iter()
-                            .map(|&v| if v == Tri::One { Tri::One } else { Tri::Zero })
-                            .collect::<Vec<_>>(),
-                    );
-                    let ok = drop_sim.simulate(std::slice::from_ref(&filled)).is_ok()
-                        && drop_sim.detected(fault);
-                    if ok {
-                        patterns.push(filled);
-                    } else {
-                        verdicts[index] = Some(Status::Aborted(Aborted::UnverifiedModel));
-                    }
-                }
-                Outcome::Redundant => verdicts[index] = Some(Status::Redundant),
-                Outcome::Aborted(why) => verdicts[index] = Some(Status::Aborted(why)),
-            }
-        }
+    let (batch_reports, detecting_pattern, newly_detected_per_pattern) =
+        replay_for_curve(netlist, &patterns);
 
-        let stats = atpg.statistics();
-        let (batch_reports, detecting_pattern, newly_detected_per_pattern) =
-            replay_for_curve(netlist, &patterns);
-
-        let mut detected_count = 0usize;
-        let mut redundant_count = 0usize;
-        let mut aborted_count = 0usize;
-        let mut statuses = Vec::with_capacity(reps.len());
-
-        for (&fault, verdict) in reps.iter().zip(verdicts) {
-            let status = if detecting_pattern.contains_key(&fault) {
-                Status::Detected
-            } else {
-                verdict.unwrap_or(Status::Aborted(Aborted::UnverifiedModel))
-            };
-            match status {
-                Status::Detected => detected_count += 1,
-                Status::Redundant => redundant_count += 1,
-                Status::Aborted(_) => aborted_count += 1,
-            }
-            statuses.push(status);
-        }
-
-        let summary = Summary {
-            total_faults: faults.raw_count(),
-            collapsed_faults: faults.collapsed_count(),
-            detected: detected_count,
-            redundant: redundant_count,
-            aborted: aborted_count,
-            pattern_count: patterns.len(),
-        };
-        let coverage = faults.coverage(|f| detecting_pattern.contains_key(&f));
-        let uncompacted_cubes = patterns.len();
-
-        AtpgArtifacts {
-            faults,
-            patterns,
-            statuses,
-            summary,
-            coverage,
-            targets_evaluated,
-            uncompacted_cubes,
-            sat_fallbacks: stats.sat_fallbacks,
-            sat_detected: stats.sat_detected,
-            batch_reports,
-            detecting_pattern,
-            newly_detected_per_pattern,
-        }
+    AtpgArtifacts {
+        faults,
+        patterns,
+        statuses,
+        summary,
+        coverage,
+        targets_evaluated: counters.targets,
+        uncompacted_cubes: counters.cubes,
+        sat_fallbacks: counters.generator.sat_fallbacks,
+        sat_detected: counters.generator.sat_detected,
+        batch_reports,
+        detecting_pattern,
+        newly_detected_per_pattern,
     }
 }
 
@@ -1863,6 +1786,15 @@ endmodule
             assert!(json.contains("\"test_efficiency_pct\":100.0000"), "{json}");
         }
 
+        // Uncompacted, each of the tests is one pattern, with every X
+        // read as 0: as many patterns as targets asked, and still 100%.
+        let json = run_workbench(&payload(2, false, PRESET_REG_ALU4));
+        assert!(
+            json.contains("\"pattern_count\":28,\"uncompacted_cubes\":28,\"targets_evaluated\":28"),
+            "{json}"
+        );
+        assert!(json.contains("\"fault_coverage_pct\":100.0000"), "{json}");
+
         // Verify compaction reduces pattern count relative to uncompacted ATPG.
         let ParsedModule::Sequential(design) =
             parse_structural_module(PRESET_REG_ALU4).expect("parse reg_alu4")
@@ -1874,6 +1806,7 @@ endmodule
         let (capture_nl, _, _) = build_capture_netlist(&design, &stitched).expect("capture nl");
         let compacted = execute_atpg(&capture_nl, true);
         let uncompacted = execute_atpg(&capture_nl, false);
+        assert_eq!(uncompacted.uncompacted_cubes, uncompacted.patterns.len());
         assert_eq!(compacted.summary.fault_coverage_pct(), 100.0);
         assert_eq!(uncompacted.summary.fault_coverage_pct(), 100.0);
         assert!(
@@ -1921,6 +1854,7 @@ endmodule
         };
         let compacted = execute_atpg(&netlist, true);
         let uncompacted = execute_atpg(&netlist, false);
+        assert_eq!(uncompacted.uncompacted_cubes, uncompacted.patterns.len());
         assert_eq!(compacted.summary.fault_coverage_pct(), 100.0);
         assert_eq!(compacted.summary.aborted, 0);
         assert!(

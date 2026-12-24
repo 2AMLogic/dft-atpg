@@ -17,13 +17,13 @@
 //! the representatives still undetected removes each one it detects from
 //! the work of the generator.
 //!
-//! - A [`Detected`](Outcome::Detected) answer is a test cube. It is merged
-//!   into the open cube of the dynamic compaction or starts a new one,
-//!   and the cube that holds it is simulated against the representatives
-//!   still undetected. Every one it definitely detects is dropped. Should
-//!   the simulator not confirm the target, the target is
-//!   [`Aborted`](Status::Aborted) as an unverified model, as [`Atpg`]
-//!   reports one.
+//! - A [`Detected`](Outcome::Detected) answer is a test cube. With
+//!   compaction on, it is merged into the open cube of the dynamic
+//!   compaction or starts a new one, and the cube that holds it is
+//!   simulated against the representatives still undetected. Every one it
+//!   definitely detects is dropped. Should the simulator not confirm the
+//!   target, the target is [`Aborted`](Status::Aborted) as an unverified
+//!   model, as [`Atpg`] reports one.
 //! - [`Redundant`](Outcome::Redundant) and [`Aborted`](Outcome::Aborted)
 //!   are recorded as they stand.
 //!
@@ -34,6 +34,15 @@
 //! final pattern definitely detects it, and otherwise what the generator
 //! recorded. So an aborted target that a later pattern detects is
 //! detected, and `detected` is always what the final patterns detect.
+//!
+//! # Without compaction
+//!
+//! [`Flow::compaction`] switches both compactions off. A test is then a
+//! cube of its own, completed by the [`Fill`] as it comes and simulated
+//! as that binary pattern for fault dropping. No cube merges into
+//! another, no pattern is dropped, and the patterns are the cubes in
+//! target order. A cube whose target the simulator does not confirm is
+//! left out. The report is made the same way.
 //!
 //! Each run depends on nothing but the netlist and the configuration, so
 //! the same inputs give the same patterns and the same report.
@@ -87,15 +96,17 @@ use crate::sim::{FaultSimulator, Pattern};
 pub struct Flow<'a> {
     atpg: Atpg<'a>,
     fill: Fill,
+    compaction: bool,
 }
 
 impl<'a> Flow<'a> {
     /// Creates a flow for `netlist`, with neither method of its [`Atpg`]
-    /// limited and with [`Fill::DEFAULT`].
+    /// limited, with [`Fill::DEFAULT`] and with compaction on.
     pub fn new(netlist: &'a Netlist) -> Self {
         Self {
             atpg: Atpg::new(netlist),
             fill: Fill::DEFAULT,
+            compaction: true,
         }
     }
 
@@ -119,13 +130,24 @@ impl<'a> Flow<'a> {
         self
     }
 
+    /// Sets whether tests are compacted. On, each test merges into the
+    /// open cube when it can, and the completed cubes are compacted in
+    /// reverse order. Off, each test is one pattern, completed by the
+    /// [`Fill`] as it comes; none merges and none is dropped. On by
+    /// default.
+    pub fn compaction(mut self, on: bool) -> Self {
+        self.compaction = on;
+        self
+    }
+
     /// Returns the netlist tests are generated for.
     pub fn netlist(&self) -> &'a Netlist {
         self.atpg.netlist()
     }
 
     /// Generates tests for every representative nobody has detected yet,
-    /// drops what each pattern detects, compacts the patterns and reports.
+    /// drops what each pattern detects, compacts the patterns when
+    /// compaction is on, and reports.
     pub fn run(mut self) -> TestSet {
         let netlist = self.atpg.netlist();
         let faults = CollapsedFaults::new(netlist);
@@ -142,10 +164,21 @@ impl<'a> Flow<'a> {
             targets += 1;
             match self.atpg.generate(fault) {
                 Outcome::Detected(test) => {
-                    let cube = cubes.add(test);
+                    // Without compaction the test is a cube of its own,
+                    // completed at once.
+                    let cube = if self.compaction {
+                        cubes.add(test)
+                    } else {
+                        cubes.add_complete(test, self.fill)
+                    };
                     verdicts[index] = match simulator.simulate(slice::from_ref(cubes.get(cube))) {
                         Ok(_) if simulator.detected(fault) => None,
-                        _ => Some(Status::Aborted(Aborted::UnverifiedModel)),
+                        _ => {
+                            if !self.compaction {
+                                cubes.pop();
+                            }
+                            Some(Status::Aborted(Aborted::UnverifiedModel))
+                        }
                     };
                 }
                 Outcome::Redundant => verdicts[index] = Some(Status::Redundant),
@@ -158,8 +191,11 @@ impl<'a> Flow<'a> {
             cubes: filled.len(),
             generator: self.atpg.statistics(),
         };
-        let patterns =
-            compact(netlist, &filled).expect("a test cube holds one value per combinational input");
+        let patterns = if self.compaction {
+            compact(netlist, &filled).expect("a test cube holds one value per combinational input")
+        } else {
+            filled
+        };
         let mut replay = FaultSimulator::with_faults(netlist, representatives.iter().copied());
         replay
             .simulate(&patterns)
@@ -253,7 +289,8 @@ pub struct Counters {
     /// that a pattern before its turn definitely detects is never asked.
     pub targets: usize,
     /// Test cubes before compaction: one per test the generator returned
-    /// that no open cube could take.
+    /// that no open cube could take. Without compaction every test is a
+    /// cube of its own, and the cubes are the patterns.
     pub cubes: usize,
     /// The counters of the generator over the `targets` it was given.
     pub generator: Statistics,
