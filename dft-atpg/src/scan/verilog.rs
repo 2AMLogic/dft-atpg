@@ -6,7 +6,7 @@
 
 use std::fmt::{self, Write};
 
-use crate::fault::{Driver, GateKind, NetId};
+use crate::fault::{Driver, NetId};
 
 use super::{Stitched, SCAN_EN, SCAN_IN, SCAN_OUT};
 
@@ -14,30 +14,6 @@ use super::{Stitched, SCAN_EN, SCAN_IN, SCAN_OUT};
 fn line(out: &mut String, args: fmt::Arguments<'_>) {
     out.write_fmt(args)
         .expect("writing to a `String` cannot fail");
-}
-
-/// Returns the Verilog expression of one gate over the net expressions
-/// `inputs`, in pin order.
-fn expression(kind: GateKind, inputs: &[&str]) -> String {
-    let joined = |operator: &str| inputs.join(operator);
-    match kind {
-        GateKind::Buf => inputs[0].to_owned(),
-        GateKind::Not => format!("~{}", inputs[0]),
-        GateKind::And => joined(" & "),
-        GateKind::Nand => format!("~({})", joined(" & ")),
-        GateKind::Or => joined(" | "),
-        GateKind::Nor => format!("~({})", joined(" | ")),
-        GateKind::Xor => joined(" ^ "),
-        GateKind::Xnor => format!("~({})", joined(" ^ ")),
-        GateKind::Mux => format!(
-            "{} ? {} : {}",
-            inputs[GateKind::MUX_SELECT],
-            inputs[GateKind::MUX_DATA1],
-            inputs[GateKind::MUX_DATA0]
-        ),
-        GateKind::Tie0 => "1'b0".to_owned(),
-        GateKind::Tie1 => "1'b1".to_owned(),
-    }
 }
 
 /// Returns `reg` for a net a flip-flop drives and `wire` for any other.
@@ -118,7 +94,7 @@ fn body(stitched: &Stitched) -> String {
             format_args!(
                 "  assign {} = {};\n",
                 name(view.output()),
-                expression(view.kind(), &inputs)
+                view.kind().verilog_expression(&inputs)
             ),
         );
     }
