@@ -203,7 +203,7 @@ fn run_sequential(req: &Request, design: &Design) -> Result<String, (&'static st
     match design.stitch(req.scan_chains) {
         Err(diagnostics) => Ok(write_drc_failure_json(req, design, &diagnostics)),
         Ok(stitched) => {
-            let (capture_nl, input_meta, output_meta) =
+            let (capture_nl, input_meta) =
                 build_capture_netlist(design, &stitched).map_err(|e| ("netlist_error", e))?;
             let artifacts = execute_atpg(&capture_nl, req.compact);
             let testbench_verilog = build_scan_testbench(&stitched, &capture_nl, &artifacts)?;
@@ -215,7 +215,6 @@ fn run_sequential(req: &Request, design: &Design) -> Result<String, (&'static st
                 &capture_nl,
                 Some(&stitched),
                 &input_meta,
-                &output_meta,
                 &artifacts,
                 &stitched.verilog(),
                 &stitched.chain_map_json(),
@@ -257,26 +256,6 @@ fn run_combinational(
         });
     }
 
-    let mut output_meta = Vec::with_capacity(netlist.combinational_outputs().len());
-    for &po in netlist.primary_outputs() {
-        output_meta.push(PortMeta {
-            name: netlist.net_name(netlist.pin(po).net).to_owned(),
-            kind: "PO",
-            flop: None,
-            chain: None,
-            pos: None,
-        });
-    }
-    for (idx, &ppo) in netlist.pseudo_primary_outputs().iter().enumerate() {
-        output_meta.push(PortMeta {
-            name: netlist.net_name(netlist.pin(ppo).net).to_owned(),
-            kind: "PPO",
-            flop: Some(format!("scan_{idx}")),
-            chain: Some(0),
-            pos: Some(idx),
-        });
-    }
-
     let artifacts = execute_atpg(netlist, req.compact);
     let netlist_verilog = render_combinational_verilog(module, netlist);
     let testbench_verilog = render_combinational_testbench(module, netlist, &artifacts);
@@ -288,7 +267,6 @@ fn run_combinational(
         netlist,
         None,
         &input_meta,
-        &output_meta,
         &artifacts,
         &netlist_verilog,
         "",
@@ -302,7 +280,7 @@ fn run_combinational(
 fn build_capture_netlist(
     design: &Design,
     stitched: &Stitched,
-) -> Result<(Netlist, Vec<PortMeta>, Vec<PortMeta>), String> {
+) -> Result<(Netlist, Vec<PortMeta>), String> {
     let stitched_nl = stitched.design().netlist();
     let clock_net = stitched.design().flip_flop(ScanCellId(0)).clock().net;
     let orig_pi_count = design.netlist().primary_inputs().len();
@@ -370,7 +348,6 @@ fn build_capture_netlist(
         }
     }
 
-    let mut ppo_meta = Vec::with_capacity(stitched_nl.num_scan_cells());
     for cell in stitched_nl.scan_cells() {
         let q_old = stitched_nl.scan_cell(cell).q;
         let d_old = functional_d_nets[cell.index()];
@@ -383,13 +360,6 @@ fn build_capture_netlist(
         input_meta.push(PortMeta {
             name: stitched_nl.net_name(q_old).to_owned(),
             kind: "PPI",
-            flop: Some(ff_name.clone()),
-            chain: Some(chain_idx),
-            pos: Some(pos_idx),
-        });
-        ppo_meta.push(PortMeta {
-            name: stitched_nl.net_name(d_old).to_owned(),
-            kind: "PPO",
             flop: Some(ff_name),
             chain: Some(chain_idx),
             pos: Some(pos_idx),
@@ -410,23 +380,13 @@ fn build_capture_netlist(
         builder.add_gate(view.kind(), out_new, &in_new);
     }
 
-    let mut output_meta = Vec::with_capacity(orig_pos.len() + ppo_meta.len());
     for &po_pin in orig_pos {
-        let po_old = stitched_nl.pin(po_pin).net;
-        let po_new = map_net(&mut builder, po_old);
+        let po_new = map_net(&mut builder, stitched_nl.pin(po_pin).net);
         builder.add_primary_output(po_new);
-        output_meta.push(PortMeta {
-            name: stitched_nl.net_name(po_old).to_owned(),
-            kind: "PO",
-            flop: None,
-            chain: None,
-            pos: None,
-        });
     }
-    output_meta.extend(ppo_meta);
 
     let capture_nl = builder.build().map_err(|e| e.to_string())?;
-    Ok((capture_nl, input_meta, output_meta))
+    Ok((capture_nl, input_meta))
 }
 
 fn execute_atpg(netlist: &Netlist, compact_enabled: bool) -> AtpgArtifacts {
@@ -1005,8 +965,6 @@ fn write_drc_failure_json(req: &Request, design: &Design, diagnostics: &Diagnost
     w.raw(",");
     w.key("inputs");
     w.raw("[],");
-    w.key("outputs");
-    w.raw("[],");
     w.key("patterns");
     w.raw("[],");
     w.key("patterns_truncated");
@@ -1040,7 +998,6 @@ fn write_success_json(
     netlist: &Netlist,
     stitched: Option<&Stitched>,
     input_meta: &[PortMeta],
-    output_meta: &[PortMeta],
     artifacts: &AtpgArtifacts,
     stitched_verilog: &str,
     chain_map_json: &str,
@@ -1181,13 +1138,9 @@ fn write_success_json(
     // Inputs metadata
     write_ports(&mut w, "inputs", input_meta);
 
-    // Outputs metadata
-    write_ports(&mut w, "outputs", output_meta);
-
     // Patterns & cumulative fault-drop curve
     let total_patterns = test_set.patterns().len();
     let exported_patterns = total_patterns.min(MAX_PATTERNS_EXPORTED);
-    let num_outputs = netlist.combinational_outputs().len();
     let mut cumulative = 0usize;
 
     w.key("patterns");
@@ -1202,9 +1155,6 @@ fn write_success_json(
             w.raw(",");
         }
         let bits: String = pat.values().iter().map(|&v| tri_char(v)).collect();
-        let outs: String = (0..num_outputs)
-            .map(|o| tri_char(good_output_tri(&artifacts.batch_reports, p_idx, o)))
-            .collect();
         let newly = artifacts.newly_detected_per_pattern[p_idx];
         cumulative += newly;
         let cum_pct = if sum.collapsed_faults == 0 {
@@ -1219,9 +1169,6 @@ fn write_success_json(
         w.raw(",");
         w.key("bits");
         w.str(&bits);
-        w.raw(",");
-        w.key("outputs");
-        w.str(&outs);
         w.raw(",");
         w.key("newly_detected");
         w.usize(newly);
@@ -1259,7 +1206,7 @@ fn write_success_json(
             w.raw(",");
         }
         let (site_kind, net_name, location, site_label) =
-            describe_site(netlist, stitched, output_meta, rep.site);
+            describe_site(netlist, stitched, rep.site);
         let class_size = class_sizes.get(&rep).copied().unwrap_or(1);
 
         w.raw("{");
@@ -1383,7 +1330,6 @@ fn write_netlist_stats(w: &mut JsonWriter, netlist: &Netlist, num_flops: usize) 
 fn describe_site(
     netlist: &Netlist,
     stitched: Option<&Stitched>,
-    output_meta: &[PortMeta],
     site: FaultSite,
 ) -> (&'static str, String, String, String) {
     match site {
@@ -1403,14 +1349,13 @@ fn describe_site(
             let label = format!("{name} ({driver})");
             ("STEM", name, driver, label)
         }
-        FaultSite::Pin(pin_id) => describe_pin(netlist, stitched, output_meta, pin_id),
+        FaultSite::Pin(pin_id) => describe_pin(netlist, stitched, pin_id),
     }
 }
 
 fn describe_pin(
     netlist: &Netlist,
     stitched: Option<&Stitched>,
-    output_meta: &[PortMeta],
     pin_id: PinId,
 ) -> (&'static str, String, String, String) {
     let pin = netlist.pin(pin_id);
@@ -1422,13 +1367,7 @@ fn describe_pin(
             let pin_label = gate_pin_name(g.kind(), position as usize);
             format!("{}({out_name}).{pin_label}", g.kind())
         }
-        Sink::PrimaryOutput(idx) => {
-            let po_name = output_meta
-                .get(idx as usize)
-                .map(|m| m.name.as_str())
-                .unwrap_or(&net_name);
-            format!("PO({po_name})")
-        }
+        Sink::PrimaryOutput(_) => format!("PO({net_name})"),
         Sink::PseudoPrimaryOutput(cell) => {
             if let Some(st) = stitched {
                 format!("PPO({}.D)", st.design().flip_flop(cell).name())
@@ -1733,7 +1672,7 @@ endmodule
         };
         let stitched = design.stitch(2).expect("stitch 2 chains");
         assert_eq!(stitched.chain_map().shift_cycles(), 2);
-        let (capture_nl, _, _) = build_capture_netlist(&design, &stitched).expect("capture nl");
+        let (capture_nl, _) = build_capture_netlist(&design, &stitched).expect("capture nl");
         let compacted = execute_atpg(&capture_nl, true);
         let uncompacted = execute_atpg(&capture_nl, false);
         let (compacted_set, uncompacted_set) = (&compacted.test_set, &uncompacted.test_set);
