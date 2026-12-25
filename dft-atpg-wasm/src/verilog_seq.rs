@@ -112,12 +112,9 @@ pub fn parse_structural_module(source: &str) -> Result<ParsedModule, String> {
     let tokens = tokenize_verilog(source).map_err(|e| e.to_string())?;
 
     let Some(module_name) = extract_module_name(&tokens) else {
-        let netlist = parse_verilog(source).map_err(|e| e.to_string())?;
-        return Ok(ParsedModule::Combinational {
-            module: "top".to_owned(),
-            pre_cut_scan: netlist.num_scan_cells() > 0,
-            netlist,
-        });
+        // The core parser requires the same header, so it rejects this source.
+        let error = parse_verilog(source).expect_err("source has no module header");
+        return Err(error.to_string());
     };
 
     let (dffs, replacements, saw_raw_scan) = scan_dff_instances(source, &tokens, &module_name)?;
@@ -513,6 +510,16 @@ mod tests {
         match parse_structural_module(&source) {
             Ok(_) => panic!("expected an error for:\n{source}"),
             Err(e) => e,
+        }
+    }
+
+    #[test]
+    fn source_without_a_module_header_reports_the_core_parser_error() {
+        for source in ["", "module", "wire a;", "module ( a );\nendmodule\n"] {
+            let expected = dft_atpg::fault::parse_verilog(source)
+                .expect_err(source)
+                .to_string();
+            assert_eq!(parse_structural_module(source).err(), Some(expected));
         }
     }
 

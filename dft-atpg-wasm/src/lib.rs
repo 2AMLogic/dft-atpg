@@ -562,7 +562,6 @@ fn build_scan_testbench(
 struct GroupedPort {
     base: String,
     width: usize,
-    escaped: bool,
 }
 
 fn group_ports(names: &[String]) -> Vec<GroupedPort> {
@@ -576,7 +575,7 @@ fn group_ports(names: &[String]) -> Vec<GroupedPort> {
                     && digits.bytes().all(|b| b.is_ascii_digit())
                 {
                     if let Some(last) = groups.last_mut() {
-                        if !last.escaped && last.base == base {
+                        if last.base == base {
                             last.width += 1;
                             continue;
                         }
@@ -584,7 +583,6 @@ fn group_ports(names: &[String]) -> Vec<GroupedPort> {
                     groups.push(GroupedPort {
                         base: base.to_owned(),
                         width: 1,
-                        escaped: false,
                     });
                     continue;
                 }
@@ -593,7 +591,6 @@ fn group_ports(names: &[String]) -> Vec<GroupedPort> {
         groups.push(GroupedPort {
             base: name.clone(),
             width: 1,
-            escaped: !is_plain_name(name),
         });
     }
     groups
