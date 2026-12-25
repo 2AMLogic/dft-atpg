@@ -12,6 +12,8 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-24
 
+- **PR #66**: simplify: hold the TestSet in the wasm workbench's AtpgArtifacts
+- **Issue #65** (closed): simplify: hold the TestSet in the wasm workbench's AtpgArtifacts instead of nine copied fields
 - **PR #63**: refactor: give Flow a compaction switch and drop the wasm workbench's copy of the ATPG flow
 - **PR #62**: simplify: share one GateKind-to-Verilog expression writer between the scan and wasm netlist outputs
 - **PR #59**: fix: find wasm flip-flops with the core Verilog lexer (non-ASCII comments no longer break sequential modules)

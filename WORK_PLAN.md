@@ -8,7 +8,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-24T15:15:26Z (snapshot; compare against live labels)_
+_Generated: 2026-12-25T00:45:32Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -43,7 +43,9 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-_None._
+- **#67**: Generate launch-on-capture transition tests with PODEM and the SAT fallback
+- **#68**: Replay launch-on-capture transition tests in a Verilog testbench checked by Icarus
+- **#69**: Rank candidate stuck-at faults from the failing responses of a scan test
 
 ## PRs Awaiting Review
 
@@ -61,7 +63,9 @@ _None._
 
 Issues carrying `loom:curated`.
 
-_None._
+- **#67**: Generate launch-on-capture transition tests with PODEM and the SAT fallback *(curated)*
+- **#68**: Replay launch-on-capture transition tests in a Verilog testbench checked by Icarus *(curated)*
+- **#69**: Rank candidate stuck-at faults from the failing responses of a scan test *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -79,11 +83,11 @@ _None._
 | Very important | 0 |
 | Important | 0 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 0 |
+| In Progress (`loom:building`) | 3 |
 | Held, no other bucket | 1 |
 | PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 0 |
+| Curated | 3 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
