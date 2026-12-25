@@ -6,6 +6,7 @@
 use std::fmt::{self, Write};
 
 use crate::fault::ScanCellId;
+use crate::json::escaped;
 
 use super::{ChainMap, Design, Stitched, SCAN_EN, SCAN_IN, SCAN_OUT};
 
@@ -49,25 +50,6 @@ impl Json {
     fn raw(&mut self, indent: usize, text: &str) {
         self.line(indent, format_args!("{text}"));
     }
-}
-
-/// Returns `text` as the inside of a JSON string: the two characters
-/// JSON escapes and the control characters it must.
-fn escaped(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for character in text.chars() {
-        match character {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            control if control.is_control() => write!(out, "\\u{:04x}", u32::from(control as u8))
-                .expect("writing to a `String` cannot fail"),
-            other => out.push(other),
-        }
-    }
-    out
 }
 
 /// Appends one chain.

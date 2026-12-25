@@ -1,8 +1,10 @@
 //! `dft-atpg` — clean-room mit rust scan-chain drc/insertion, 64-way bit-parallel fault simulator, and podem/cdcl-sat stuck-at and transition-delay atpg engine.
 
 pub mod atpg;
+pub mod diagnosis;
 pub mod export;
 pub mod fault;
+mod json;
 pub mod podem;
 pub mod sat;
 pub mod scan;

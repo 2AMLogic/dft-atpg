@@ -24,6 +24,12 @@
 //! the batch detected, in pattern order, and drops those faults from its
 //! worklist, so a later pattern cannot count the same fault again.
 //!
+//! A batch report says which patterns detect a fault, folding every
+//! observation pin into one lane mask.
+//! [`detection_points`](FaultSimulator::detection_points) says which pins
+//! do: one lane word per observation pin, for the batch simulated last
+//! and for any fault of the netlist, whether or not it is in the worklist.
+//!
 //! A transition fault is slow to change, so one frame cannot see it.
 //! [`TransitionSimulator`] runs two frames of the same simulator on a
 //! netlist with scan cells, launch on capture: each pattern is the first
@@ -204,9 +210,14 @@ pub struct FaultSimulator<'a> {
     seen: HashSet<StuckAtFault>,
     detections: Vec<Detection>,
     patterns_simulated: usize,
+    /// The lanes of the batch simulated last that hold a pattern.
+    used: u64,
     good: Vec<Logic>,
     faulty: Vec<Logic>,
     inputs: Vec<Logic>,
+    /// The detecting lanes at every observation pin of the fault walked
+    /// last, in the order of [`Netlist::combinational_outputs`].
+    points: Vec<u64>,
 }
 
 impl<'a> FaultSimulator<'a> {
@@ -267,9 +278,11 @@ impl<'a> FaultSimulator<'a> {
             seen: HashSet::new(),
             detections: Vec::new(),
             patterns_simulated: 0,
+            used: 0,
             good: vec![Logic::UNKNOWN; nets],
             faulty: vec![Logic::UNKNOWN; nets],
             inputs: Vec::new(),
+            points: vec![0; netlist.combinational_outputs().len()],
         }
     }
 
@@ -339,6 +352,7 @@ impl<'a> FaultSimulator<'a> {
     /// batch, then records and drops what the batch detected.
     fn simulate_batch(&mut self, first_pattern: usize, chunk: &[Pattern]) -> BatchReport {
         let used = u64::MAX >> (64 - chunk.len());
+        self.used = used;
         let netlist = self.netlist;
         self.good.fill(Logic::UNKNOWN);
         for (position, &net) in netlist.combinational_inputs().iter().enumerate() {
@@ -365,7 +379,7 @@ impl<'a> FaultSimulator<'a> {
         let worklist = self.active.clone();
         let mut detections = Vec::with_capacity(worklist.len());
         for fault in worklist {
-            let lanes = self.propagate(fault, used);
+            let lanes = self.propagate(fault);
             detections.push(FaultLanes { fault, lanes });
         }
 
@@ -399,9 +413,40 @@ impl<'a> FaultSimulator<'a> {
         }
     }
 
+    /// Returns the lanes of the batch simulated last at which each
+    /// observation pin definitely detects `fault`: one word per pin, in
+    /// the order of [`Netlist::combinational_outputs`]. A lane is set
+    /// when the good and the faulty circuit hold two known, different
+    /// values at the pin, so a lane that holds X on either side is never
+    /// set.
+    ///
+    /// `fault` may be any fault of the netlist, in the worklist or not.
+    /// Nothing is recorded and nothing is dropped: the worklist and the
+    /// detections stay those of the last [`simulate`](Self::simulate)
+    /// call. Every lane is clear before the first batch, and so are the
+    /// lanes beyond a partial batch.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `fault` names a site outside the netlist's fault
+    /// universe, as [`CollapsedFaults::mapping`] does.
+    pub fn detection_points(&mut self, fault: StuckAtFault) -> Vec<u64> {
+        self.faults.mapping(fault);
+        self.differences(fault);
+        self.points.clone()
+    }
+
     /// Injects `fault` into a copy of the good values, walks the gates
     /// after it, and returns the lanes that definitely detect it.
-    fn propagate(&mut self, fault: StuckAtFault, used: u64) -> u64 {
+    fn propagate(&mut self, fault: StuckAtFault) -> u64 {
+        self.differences(fault);
+        self.points.iter().fold(0, |lanes, &point| lanes | point)
+    }
+
+    /// Fills `points` with the lanes that definitely detect `fault` at
+    /// every observation pin of the batch simulated last.
+    fn differences(&mut self, fault: StuckAtFault) {
+        let used = self.used;
         let netlist = self.netlist;
         let forced = Logic {
             value: if fault.stuck_at { used } else { 0 },
@@ -428,25 +473,25 @@ impl<'a> FaultSimulator<'a> {
                 self.faulty[gate.output().index()] = evaluate(gate.kind(), &self.inputs, used);
             }
         }
-        netlist
-            .combinational_outputs()
-            .iter()
-            .fold(0, |detected, &pin_id| {
-                let observed = netlist.pin(pin_id);
-                let good = self.good[observed.net.index()];
-                let faulty = if Some(pin_id) == pin {
-                    forced
-                } else {
-                    self.faulty[observed.net.index()]
-                };
-                detected | good.known & faulty.known & (good.value ^ faulty.value)
-            })
+        for (slot, &pin_id) in netlist.combinational_outputs().iter().enumerate() {
+            let observed = netlist.pin(pin_id);
+            let good = self.good[observed.net.index()];
+            let faulty = if Some(pin_id) == pin {
+                forced
+            } else {
+                self.faulty[observed.net.index()]
+            };
+            self.points[slot] = good.known & faulty.known & (good.value ^ faulty.value);
+        }
     }
 }
 
 /// Checks that every pattern has one value per combinational input of
 /// `netlist`, before anything is simulated.
-fn check_patterns(netlist: &Netlist, patterns: &[Pattern]) -> Result<(), SimulationError> {
+pub(crate) fn check_patterns(
+    netlist: &Netlist,
+    patterns: &[Pattern],
+) -> Result<(), SimulationError> {
     let expected = netlist.combinational_inputs().len();
     for (pattern, values) in patterns.iter().enumerate() {
         if values.0.len() != expected {
