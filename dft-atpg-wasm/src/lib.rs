@@ -167,16 +167,7 @@ pub fn run_workbench(stdin_payload: &str) -> String {
 }
 
 #[derive(Clone, Debug)]
-struct InputMeta {
-    name: String,
-    kind: &'static str,
-    flop: Option<String>,
-    chain: Option<usize>,
-    pos: Option<usize>,
-}
-
-#[derive(Clone, Debug)]
-struct OutputMeta {
+struct PortMeta {
     name: String,
     kind: &'static str,
     flop: Option<String>,
@@ -245,7 +236,7 @@ fn run_combinational(
 
     let mut input_meta = Vec::with_capacity(netlist.combinational_inputs().len());
     for &pi in netlist.primary_inputs() {
-        input_meta.push(InputMeta {
+        input_meta.push(PortMeta {
             name: netlist.net_name(pi).to_owned(),
             kind: "PI",
             flop: None,
@@ -254,7 +245,7 @@ fn run_combinational(
         });
     }
     for (idx, &ppi) in netlist.pseudo_primary_inputs().iter().enumerate() {
-        input_meta.push(InputMeta {
+        input_meta.push(PortMeta {
             name: netlist.net_name(ppi).to_owned(),
             kind: "PPI",
             flop: Some(format!("scan_{idx}")),
@@ -265,7 +256,7 @@ fn run_combinational(
 
     let mut output_meta = Vec::with_capacity(netlist.combinational_outputs().len());
     for &po in netlist.primary_outputs() {
-        output_meta.push(OutputMeta {
+        output_meta.push(PortMeta {
             name: netlist.net_name(netlist.pin(po).net).to_owned(),
             kind: "PO",
             flop: None,
@@ -274,7 +265,7 @@ fn run_combinational(
         });
     }
     for (idx, &ppo) in netlist.pseudo_primary_outputs().iter().enumerate() {
-        output_meta.push(OutputMeta {
+        output_meta.push(PortMeta {
             name: netlist.net_name(netlist.pin(ppo).net).to_owned(),
             kind: "PPO",
             flop: Some(format!("scan_{idx}")),
@@ -308,7 +299,7 @@ fn run_combinational(
 fn build_capture_netlist(
     design: &Design,
     stitched: &Stitched,
-) -> Result<(Netlist, Vec<InputMeta>, Vec<OutputMeta>), String> {
+) -> Result<(Netlist, Vec<PortMeta>, Vec<PortMeta>), String> {
     let stitched_nl = stitched.design().netlist();
     let clock_net = stitched.design().flip_flop(ScanCellId(0)).clock().net;
     let orig_pi_count = design.netlist().primary_inputs().len();
@@ -355,7 +346,7 @@ fn build_capture_netlist(
         }
         let mapped = map_net(&mut builder, pi);
         builder.add_primary_input(mapped);
-        input_meta.push(InputMeta {
+        input_meta.push(PortMeta {
             name: stitched_nl.net_name(pi).to_owned(),
             kind: "PI",
             flop: None,
@@ -386,14 +377,14 @@ fn build_capture_netlist(
 
         let ff_name = stitched.design().flip_flop(cell).name().to_owned();
         let (chain_idx, pos_idx) = cell_chain_pos[cell.index()];
-        input_meta.push(InputMeta {
+        input_meta.push(PortMeta {
             name: stitched_nl.net_name(q_old).to_owned(),
             kind: "PPI",
             flop: Some(ff_name.clone()),
             chain: Some(chain_idx),
             pos: Some(pos_idx),
         });
-        ppo_meta.push(OutputMeta {
+        ppo_meta.push(PortMeta {
             name: stitched_nl.net_name(d_old).to_owned(),
             kind: "PPO",
             flop: Some(ff_name),
@@ -421,7 +412,7 @@ fn build_capture_netlist(
         let po_old = stitched_nl.pin(po_pin).net;
         let po_new = map_net(&mut builder, po_old);
         builder.add_primary_output(po_new);
-        output_meta.push(OutputMeta {
+        output_meta.push(PortMeta {
             name: stitched_nl.net_name(po_old).to_owned(),
             kind: "PO",
             flop: None,
@@ -993,8 +984,8 @@ fn write_success_json(
     mode: &str,
     netlist: &Netlist,
     stitched: Option<&Stitched>,
-    input_meta: &[InputMeta],
-    output_meta: &[OutputMeta],
+    input_meta: &[PortMeta],
+    output_meta: &[PortMeta],
     artifacts: &AtpgArtifacts,
     stitched_verilog: &str,
     chain_map_json: &str,
@@ -1176,74 +1167,10 @@ fn write_success_json(
     w.raw("},");
 
     // Inputs metadata
-    w.key("inputs");
-    w.raw("[");
-    for (idx, inp) in input_meta.iter().enumerate() {
-        if idx > 0 {
-            w.raw(",");
-        }
-        w.raw("{");
-        w.key("name");
-        w.str(&inp.name);
-        w.raw(",");
-        w.key("kind");
-        w.str(inp.kind);
-        w.raw(",");
-        w.key("flop");
-        match &inp.flop {
-            Some(f) => w.str(f),
-            None => w.null(),
-        }
-        w.raw(",");
-        w.key("chain");
-        match inp.chain {
-            Some(c) => w.usize(c),
-            None => w.null(),
-        }
-        w.raw(",");
-        w.key("pos");
-        match inp.pos {
-            Some(p) => w.usize(p),
-            None => w.null(),
-        }
-        w.raw("}");
-    }
-    w.raw("],");
+    write_ports(&mut w, "inputs", input_meta);
 
     // Outputs metadata
-    w.key("outputs");
-    w.raw("[");
-    for (idx, outp) in output_meta.iter().enumerate() {
-        if idx > 0 {
-            w.raw(",");
-        }
-        w.raw("{");
-        w.key("name");
-        w.str(&outp.name);
-        w.raw(",");
-        w.key("kind");
-        w.str(outp.kind);
-        w.raw(",");
-        w.key("flop");
-        match &outp.flop {
-            Some(f) => w.str(f),
-            None => w.null(),
-        }
-        w.raw(",");
-        w.key("chain");
-        match outp.chain {
-            Some(c) => w.usize(c),
-            None => w.null(),
-        }
-        w.raw(",");
-        w.key("pos");
-        match outp.pos {
-            Some(p) => w.usize(p),
-            None => w.null(),
-        }
-        w.raw("}");
-    }
-    w.raw("],");
+    write_ports(&mut w, "outputs", output_meta);
 
     // Patterns & cumulative fault-drop curve
     let total_patterns = test_set.patterns().len();
@@ -1390,6 +1317,42 @@ fn write_success_json(
     w.finish()
 }
 
+fn write_ports(w: &mut JsonWriter, key: &str, ports: &[PortMeta]) {
+    w.key(key);
+    w.raw("[");
+    for (idx, port) in ports.iter().enumerate() {
+        if idx > 0 {
+            w.raw(",");
+        }
+        w.raw("{");
+        w.key("name");
+        w.str(&port.name);
+        w.raw(",");
+        w.key("kind");
+        w.str(port.kind);
+        w.raw(",");
+        w.key("flop");
+        match &port.flop {
+            Some(f) => w.str(f),
+            None => w.null(),
+        }
+        w.raw(",");
+        w.key("chain");
+        match port.chain {
+            Some(c) => w.usize(c),
+            None => w.null(),
+        }
+        w.raw(",");
+        w.key("pos");
+        match port.pos {
+            Some(p) => w.usize(p),
+            None => w.null(),
+        }
+        w.raw("}");
+    }
+    w.raw("],");
+}
+
 fn write_netlist_stats(w: &mut JsonWriter, netlist: &Netlist, num_flops: usize) {
     w.key("netlist_stats");
     w.raw("{");
@@ -1419,7 +1382,7 @@ fn write_netlist_stats(w: &mut JsonWriter, netlist: &Netlist, num_flops: usize) 
 fn describe_site(
     netlist: &Netlist,
     stitched: Option<&Stitched>,
-    output_meta: &[OutputMeta],
+    output_meta: &[PortMeta],
     site: FaultSite,
 ) -> (&'static str, String, String, String) {
     match site {
@@ -1446,7 +1409,7 @@ fn describe_site(
 fn describe_pin(
     netlist: &Netlist,
     stitched: Option<&Stitched>,
-    output_meta: &[OutputMeta],
+    output_meta: &[PortMeta],
     pin_id: PinId,
 ) -> (&'static str, String, String, String) {
     let pin = netlist.pin(pin_id);
