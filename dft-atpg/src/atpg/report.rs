@@ -166,7 +166,7 @@ impl Summary {
 }
 
 /// Returns `100 × part / whole`, and 100 when `whole` is zero.
-fn percentage(part: usize, whole: usize) -> f64 {
+pub(super) fn percentage(part: usize, whole: usize) -> f64 {
     if whole == 0 {
         100.0
     } else {
@@ -175,7 +175,7 @@ fn percentage(part: usize, whole: usize) -> f64 {
 }
 
 /// Appends an indented member and a newline.
-fn line(json: &mut String, member: fmt::Arguments<'_>) {
+pub(super) fn line(json: &mut String, member: fmt::Arguments<'_>) {
     json.push_str("  ");
     json.write_fmt(member)
         .expect("writing to a `String` cannot fail");
