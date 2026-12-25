@@ -84,9 +84,9 @@ fn bit_gate(kind: GateKind, inputs: &[Bit]) -> Bit {
     }
 }
 
-fn force(injection: Option<StuckAtFault>, site: FaultSite, good: Bit) -> Bit {
-    match injection {
-        Some(fault) if fault.site == site => {
+fn force(injections: &[StuckAtFault], site: FaultSite, good: Bit) -> Bit {
+    match injections.iter().find(|fault| fault.site == site) {
+        Some(fault) => {
             if fault.stuck_at {
                 Bit::T
             } else {
@@ -97,31 +97,31 @@ fn force(injection: Option<StuckAtFault>, site: FaultSite, good: Bit) -> Bit {
     }
 }
 
-fn scalar_values(netlist: &Netlist, pattern: &[Bit], injection: Option<StuckAtFault>) -> Vec<Bit> {
+fn scalar_values(netlist: &Netlist, pattern: &[Bit], injections: &[StuckAtFault]) -> Vec<Bit> {
     let mut values = vec![Bit::X; netlist.num_nets()];
     for (&net, &bit) in netlist.combinational_inputs().iter().zip(pattern) {
-        values[net.index()] = force(injection, FaultSite::Stem(net), bit);
+        values[net.index()] = force(injections, FaultSite::Stem(net), bit);
     }
     for &id in netlist.topological_order() {
         let gate = netlist.gate(id);
         let inputs: Vec<Bit> = gate
             .input_pins()
             .zip(gate.inputs())
-            .map(|(pin, &net)| force(injection, FaultSite::Pin(pin), values[net.index()]))
+            .map(|(pin, &net)| force(injections, FaultSite::Pin(pin), values[net.index()]))
             .collect();
         let output = bit_gate(gate.kind(), &inputs);
-        values[gate.output().index()] = force(injection, FaultSite::Stem(gate.output()), output);
+        values[gate.output().index()] = force(injections, FaultSite::Stem(gate.output()), output);
     }
     values
 }
 
-fn scalar_outputs(netlist: &Netlist, values: &[Bit], injection: Option<StuckAtFault>) -> Vec<Bit> {
+fn scalar_outputs(netlist: &Netlist, values: &[Bit], injections: &[StuckAtFault]) -> Vec<Bit> {
     netlist
         .combinational_outputs()
         .iter()
         .map(|&pin| {
             force(
-                injection,
+                injections,
                 FaultSite::Pin(pin),
                 values[netlist.pin(pin).net.index()],
             )
@@ -144,8 +144,8 @@ fn scalar_lanes(
         .fold(0, |lanes, (lane, (pattern, good))| {
             let faulty = scalar_outputs(
                 netlist,
-                &scalar_values(netlist, pattern, Some(fault)),
-                Some(fault),
+                &scalar_values(netlist, pattern, &[fault]),
+                &[fault],
             );
             let detected = good
                 .iter()
@@ -191,7 +191,7 @@ fn scalar_table(
     let patterns: Vec<Vec<Bit>> = patterns.iter().map(bits).collect();
     let good: Vec<Vec<Bit>> = patterns
         .iter()
-        .map(|pattern| scalar_outputs(netlist, &scalar_values(netlist, pattern, None), None))
+        .map(|pattern| scalar_outputs(netlist, &scalar_values(netlist, pattern, &[]), &[]))
         .collect();
     let lanes: Vec<Vec<u64>> = faults
         .iter()
@@ -554,6 +554,69 @@ fn two_valued_vectors_match_the_scalar_evaluator_too() {
     for (name, netlist) in fixtures() {
         let patterns = random_patterns(&netlist, 11, 100, false);
         check_against_scalar(&format!("{name}, two-valued"), &netlist, &patterns);
+    }
+}
+
+#[test]
+fn detection_points_name_the_pin_of_every_failure_and_fold_to_the_lanes() {
+    for (name, netlist) in fixtures() {
+        let faults = raw_faults(&netlist);
+        let patterns = random_patterns(&netlist, 3, 130, true);
+        let (good, lanes) = scalar_table(&netlist, &patterns, &faults);
+        let pins = netlist.combinational_outputs().len();
+        let mut points = FaultSimulator::with_faults(&netlist, []);
+        for &fault in &faults {
+            assert_eq!(
+                points.detection_points(fault),
+                vec![0; pins],
+                "{name}: {{fault:?}} before the first batch"
+            );
+        }
+        for (batch, chunk) in patterns.chunks(64).enumerate() {
+            points.simulate(chunk).unwrap();
+            let patterns: Vec<_> = chunk.iter().map(bits).collect();
+            let good = &good[batch * 64..batch * 64 + chunk.len()];
+            for (index, &fault) in faults.iter().enumerate() {
+                let faulty: Vec<Vec<Bit>> = patterns
+                    .iter()
+                    .map(|pattern| {
+                        let values = scalar_values(&netlist, pattern, &[fault]);
+                        scalar_outputs(&netlist, &values, &[fault])
+                    })
+                    .collect();
+                let expected: Vec<u64> = (0..pins)
+                    .map(|pin| {
+                        good.iter().zip(&faulty).enumerate().fold(
+                            0,
+                            |lanes, (lane, (good, faulty))| {
+                                let differs = good[pin] != Bit::X
+                                    && faulty[pin] != Bit::X
+                                    && good[pin] != faulty[pin];
+                                lanes | u64::from(differs) << lane
+                            },
+                        )
+                    })
+                    .collect();
+                let observed = points.detection_points(fault);
+                assert_eq!(observed, expected, "{name}: {fault:?} at batch {batch}");
+                assert_eq!(
+                    observed.iter().fold(0, |lanes, &point| lanes | point),
+                    lanes[index][batch],
+                    "{name}: {fault:?} at batch {batch}"
+                );
+                assert!(
+                    (chunk.len()..64)
+                        .all(|lane| observed.iter().all(|&point| point >> lane & 1 == 0)),
+                    "{name}: {fault:?}: an unused lane is set"
+                );
+            }
+        }
+        assert!(points.undetected().is_empty(), "{name}: the worklist grew");
+        assert!(
+            points.detections().is_empty(),
+            "{name}: something was recorded"
+        );
+        assert_eq!(points.patterns_simulated(), 130, "{name}");
     }
 }
 
@@ -980,7 +1043,7 @@ fn good_values_expose_the_good_circuit_of_the_last_batch() {
         let patterns = random_patterns(&netlist, 13, 70, true);
         let nets: Vec<Vec<Bit>> = patterns
             .iter()
-            .map(|pattern| scalar_values(&netlist, &bits(pattern), None))
+            .map(|pattern| scalar_values(&netlist, &bits(pattern), &[]))
             .collect();
         let mut simulator = FaultSimulator::with_faults(&netlist, faults);
         assert!(
