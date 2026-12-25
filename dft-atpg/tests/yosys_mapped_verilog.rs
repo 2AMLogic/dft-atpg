@@ -5,35 +5,25 @@
 //! Provenance: original construction. Every design below is written by hand
 //! for this test. The expected value of each output bit is the design's own
 //! equation, evaluated in Rust on every combination of the inputs.
-//! Oracle: Yosys 0.67+post (git sha1 b8e7da6), run as an external black-box
+//! Oracle: Yosys 0.33 (git sha1 2584903a060), run as an external black-box
 //! binary, with `yosys -q -p "read_verilog design.v; synth -flatten -top
 //! <top>; abc -g AND,NAND,OR,NOR,XOR,XNOR,MUX; clean; write_verilog -noattr
 //! -noexpr mapped.v"`, and again with `splitnets -ports;` before
 //! `write_verilog`. What Yosys writes is read back and deleted; none of it
-//! is committed. A test says so and passes without checking anything when
-//! `yosys` is not on `PATH`.
+//! is committed. If `yosys` is missing from `PATH`, a test reports a skip
+//! unless `DFT_ATPG_REQUIRE_ORACLES` is set, in which case it fails.
 
-use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Command;
 
 use dft_atpg::fault::parse_verilog;
 use dft_atpg::sim::{FaultSimulator, Pattern, Tri};
 
+#[path = "common/oracle.rs"]
+mod oracle;
+
 /// Reads the value of one input bit by its net name.
 type Read<'a> = &'a dyn Fn(&str) -> bool;
-
-/// Returns `false`, after saying why, when `yosys` is not on `PATH`.
-fn have_yosys() -> bool {
-    match Command::new("yosys").arg("-V").output() {
-        Ok(_) => true,
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            println!("skipping: `yosys` is not on PATH, so no design can be mapped");
-            false
-        }
-        Err(error) => panic!("cannot run `yosys`: {error}"),
-    }
-}
 
 /// Maps `source`, whose module is `top`, to the gates the parser reads and
 /// returns the Verilog Yosys writes: with every port bit split into its own
@@ -76,7 +66,8 @@ fn check(
     inputs: &[&str],
     function: impl Fn(Read<'_>) -> Vec<(String, bool)>,
 ) {
-    if !have_yosys() {
+    if !oracle::available("yosys") {
+        println!("skipping: `yosys` is not on PATH, so no design can be mapped");
         return;
     }
     for split in [false, true] {

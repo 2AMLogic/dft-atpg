@@ -110,7 +110,7 @@
 //! SystemVerilog, so the bench is content with `$stop` on a mismatch and
 //! `$finish` once every pattern passed. What `$stop` does to the status is
 //! the simulator's choice, and so is the run command.
-//! Oracle: Icarus Verilog 13.0, run as an external black-box binary, with
+//! Oracle: Icarus Verilog 12.0, run as an external black-box binary, with
 //! `iverilog -o replay design.v bench.v` and `vvp -N replay`: the replay
 //! exits 1 where the bench stopped and 0 where it finished, while `vvp
 //! replay` exits 0 either way.

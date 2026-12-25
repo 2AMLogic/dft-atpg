@@ -3,8 +3,9 @@
 //! transition fault simulator.
 //!
 //! Provenance: original construction. Both circuits are wired by hand from
-//! the equations in their doc comments. Oracle: Icarus Verilog, run as an
-//! external black-box binary.
+//! the equations in their doc comments.
+//! Oracle: Icarus Verilog 12.0, run as an external black-box binary, with
+//! `iverilog -o replay.vvp design.v bench.v` and `vvp -N replay.vvp`.
 //!
 //! # What is checked
 //!
@@ -53,8 +54,9 @@
 //!
 //! # When it runs
 //!
-//! Whenever `iverilog` and `vvp` are both on `PATH`; otherwise the tests
-//! that need them pass without a replay after one line on standard error.
+//! Whenever `iverilog` and `vvp` are both on `PATH`. A missing binary
+//! fails the test with `DFT_ATPG_REQUIRE_ORACLES` set. Otherwise the tests
+//! that need it pass without a replay after one line on standard error.
 
 use std::collections::BTreeSet;
 

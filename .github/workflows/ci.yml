@@ -62,3 +62,30 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show active-toolchain
       - run: cargo test --workspace
+
+  oracles:
+    name: Icarus and Yosys oracles
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/dft-atpg/oracles/packages
+          key: oracles-noble-amd64-${{ hashFiles('scripts/setup-oracles.sh') }}
+      - name: Install pinned oracle binaries
+        run: scripts/setup-oracles.sh >> "$GITHUB_PATH"
+      - name: Show oracle versions
+        run: |
+          iverilog -V
+          vvp -V
+          yosys -V
+      - name: Run live comparisons including the wasm replays
+        env:
+          DFT_ATPG_REQUIRE_ORACLES: "1"
+        run: |
+          cargo test -p dft-atpg --lib export:: -- --nocapture
+          cargo test -p dft-atpg-wasm --lib -- --nocapture
+          cargo test -p dft-atpg --test 'icarus_*' --test 'yosys_*' -- --nocapture
+      - name: Verify failures with each tool missing
+        run: python3 scripts/test_oracle_probes.py

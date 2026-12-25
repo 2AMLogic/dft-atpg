@@ -68,6 +68,28 @@ record lives in the file, so it travels with it.
 - Text whose identifiers, comments or structure look like another tool's is
   questioned, whatever the licence check says.
 
+## Running the external oracle tests
+
+By default, `cargo test --workspace` skips replays when `iverilog` or `vvp`
+is missing from `PATH`, and skips mapping when `yosys` is missing. Set
+`DFT_ATPG_REQUIRE_ORACLES` to make a missing executable fail the test.
+
+On Ubuntu 24.04 x86-64, run the following from the repository root to use
+the same binaries as CI. The setup script needs `curl`, `sha256sum` and
+`dpkg-deb`. Yosys also needs the `libtcl8.6` runtime.
+
+```bash
+oracle_bin="$(scripts/setup-oracles.sh)" && export PATH="$oracle_bin:$PATH"
+DFT_ATPG_REQUIRE_ORACLES=1 cargo test --workspace -- --nocapture
+python3 scripts/test_oracle_probes.py
+```
+
+The script verifies the SHA-256 of the Ubuntu packages for Icarus Verilog
+12.0, Yosys 0.33 and its ABC helper on every run. It unpacks them under
+`${XDG_CACHE_HOME:-$HOME/.cache}/dft-atpg/oracles` without root privileges.
+The last command checks each probe with one executable hidden at a time.
+On other platforms you can put your own installations on `PATH`.
+
 ## The licence check
 
 CI runs `python3 scripts/check-licence.py`, then the guard's own tests
