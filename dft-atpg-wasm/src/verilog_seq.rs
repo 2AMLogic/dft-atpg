@@ -516,3 +516,87 @@ fn parse_one_bit_net_ref(
         first.line, first.column
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::parse_structural_module;
+
+    /// Parses a module holding one flip-flop instance `ff` on line 5.
+    fn error_for(cell: &str, pins: &str) -> String {
+        let source = format!(
+            "module m (clk, rst, d, q);\n\
+             input clk, rst, d;\n\
+             output q;\n\
+             \n  {cell} ff ({pins});\n\
+             endmodule\n"
+        );
+        match parse_structural_module(&source) {
+            Ok(_) => panic!("expected an error for:\n{source}"),
+            Err(e) => e,
+        }
+    }
+
+    #[test]
+    fn repeated_pin_messages() {
+        assert_eq!(
+            error_for("DFF", ".C(clk), .C(clk), .D(d), .Q(q)"),
+            "5:21: repeated pin `C` on `ff`"
+        );
+        assert_eq!(
+            error_for("SDFF", ".R(rst), .R(rst), .C(clk), .D(d), .Q(q)"),
+            "5:22: repeated pin `R` on `ff`"
+        );
+        assert_eq!(
+            error_for("DFF", ".D(d), .D(d), .C(clk), .Q(q)"),
+            "5:19: repeated pin `D` on `ff`"
+        );
+        assert_eq!(
+            error_for("DFF", ".Q(q), .Q(q), .C(clk), .D(d)"),
+            "5:19: repeated pin `Q` on `ff`"
+        );
+    }
+
+    #[test]
+    fn repeated_pin_is_reported_before_a_bad_expression() {
+        assert_eq!(
+            error_for("DFF", ".C(clk), .C(a b), .D(d), .Q(q)"),
+            "5:21: repeated pin `C` on `ff`"
+        );
+        assert_eq!(
+            error_for("SDFF", ".R(rst), .R(a b), .C(clk), .D(d), .Q(q)"),
+            "5:22: repeated pin `R` on `ff`"
+        );
+    }
+
+    #[test]
+    fn reset_pin_on_a_cell_without_reset_is_unknown() {
+        assert_eq!(
+            error_for("DFF", ".C(clk), .R(rst), .D(d), .Q(q)"),
+            "5:21: unknown pin `R` on `DFF`"
+        );
+    }
+
+    #[test]
+    fn undeclared_net_messages() {
+        assert_eq!(
+            error_for("DFF", ".C(nope), .D(d), .Q(q)"),
+            "5:14: undeclared net `nope` on pin `C` of `ff`"
+        );
+        assert_eq!(
+            error_for("SDFF", ".C(clk), .R(nope), .D(d), .Q(q)"),
+            "5:24: undeclared net `nope` on pin `R` of `ff`"
+        );
+        assert_eq!(
+            error_for("DFFR", ".C(clk), .R(nope), .D(d), .Q(q)"),
+            "5:24: undeclared net `nope` on pin `R` of `ff`"
+        );
+    }
+
+    #[test]
+    fn undeclared_clock_is_reported_before_undeclared_reset() {
+        assert_eq!(
+            error_for("SDFF", ".R(nor), .C(noc), .D(d), .Q(q)"),
+            "5:24: undeclared net `noc` on pin `C` of `ff`"
+        );
+    }
+}
