@@ -7,8 +7,10 @@
 //! the engine nor from the simulator: [`truth_tables`] evaluates the good
 //! and the faulty circuit on every binary input vector at once, one bit of
 //! a word per vector, and a fault is detectable exactly when some output
-//! word differs. The detecting-vector masks and the patterns asserted as
-//! literals in the tests are worked by hand in the comments beside them.
+//! word differs. [`injected_tables`] does the same with any number of
+//! faults forced at once. The detecting-vector masks and the patterns
+//! asserted as literals in the tests are worked by hand in the comments
+//! beside them.
 //! [`replay_detects`] does run the simulator, but only to replay a pattern
 //! a generator returned. Whether the fault has a test at all is still read
 //! off the truth tables.
@@ -103,17 +105,13 @@ pub fn word_gate(kind: GateKind, inputs: &[u64]) -> u64 {
 }
 
 /// The value every observation pin reads on every binary input vector, with
-/// `fault` forced where its site is written or read.
-pub fn truth_tables(netlist: &Netlist, fault: Option<StuckAtFault>) -> Vec<u64> {
-    let force = |site: FaultSite, word: u64| match fault {
-        Some(fault) if fault.site == site => {
-            if fault.stuck_at {
-                u64::MAX
-            } else {
-                0
-            }
-        }
-        _ => word,
+/// every fault of `faults` forced where its site is written or read. Two
+/// faults of one site must agree on the forced value.
+pub fn injected_tables(netlist: &Netlist, faults: &[StuckAtFault]) -> Vec<u64> {
+    let force = |site: FaultSite, word: u64| match faults.iter().find(|fault| fault.site == site) {
+        Some(fault) if fault.stuck_at => u64::MAX,
+        Some(_) => 0,
+        None => word,
     };
     let mut nets = vec![0; netlist.num_nets()];
     for (index, &net) in netlist.combinational_inputs().iter().enumerate() {
@@ -134,6 +132,15 @@ pub fn truth_tables(netlist: &Netlist, fault: Option<StuckAtFault>) -> Vec<u64> 
         .iter()
         .map(|&pin| force(FaultSite::Pin(pin), nets[netlist.pin(pin).net.index()]))
         .collect()
+}
+
+/// The value every observation pin reads on every binary input vector, with
+/// `fault` forced where its site is written or read.
+pub fn truth_tables(netlist: &Netlist, fault: Option<StuckAtFault>) -> Vec<u64> {
+    match fault {
+        Some(fault) => injected_tables(netlist, &[fault]),
+        None => injected_tables(netlist, &[]),
+    }
 }
 
 /// The binary input vectors that detect `fault`, one bit each.

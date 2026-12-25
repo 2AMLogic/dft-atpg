@@ -8,7 +8,8 @@ enumeration and structural collapse, a 64-pattern bit-parallel fault
 simulator, launch-on-capture two-frame transition fault simulation and test
 generation, launch-on-shift transition fault simulation, PODEM with a CDCL SAT fallback, pattern compaction and coverage reports, scan DRC
 and balanced full-scan chain insertion, self-checking Verilog testbenches for
-scan replay, and a CI check for the clean-room licence
+scan replay, stuck-at fault diagnosis from a failing-response log, and a
+CI check for the clean-room licence
 boundary. See [ROADMAP.md](ROADMAP.md) for the plan.
 
 ## Why build this

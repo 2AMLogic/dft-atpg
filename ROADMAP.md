@@ -45,7 +45,11 @@ simulation, and #67 generates launch-on-capture tests for them, with PODEM and
 the SAT fallback on a two-frame netlist
 ([`dft-atpg/src/atpg/transition.rs`](dft-atpg/src/atpg/transition.rs)). #72 adds
 launch-on-shift simulation from the scan chain order
-([`dft-atpg/src/sim/shift.rs`](dft-atpg/src/sim/shift.rs)). Launch-on-shift
+([`dft-atpg/src/sim/shift.rs`](dft-atpg/src/sim/shift.rs)). #69 adds stuck-at
+fault diagnosis from a failing-response log
+([`dft-atpg/src/diagnosis/mod.rs`](dft-atpg/src/diagnosis/mod.rs)): every
+fault equivalence class is simulated against the failures a tester saw and
+ranked. Launch-on-shift
 pattern generation and testbench export, slack weighting and transition fault
 collapsing have no issue yet.
 
@@ -98,7 +102,10 @@ Then milestone 2 (#2), stuck-at ATPG:
     testbench export, with optional `chronos` slack-weighted small-delay
     prioritisation.
   - Milestone 5's IEEE 1450 STIL export, parallel-load scan testbenches, the
-    `iapyx` oracle run, and the fault dictionary / backtrace diagnosis.
+    `iapyx` oracle run, and the rest of the fault dictionary / backtrace
+    diagnosis: #69 ranks stuck-at classes from a failure log, and a stored
+    dictionary, bridging, open and transition fault diagnosis have no issue
+    yet.
 
 ## Blocked and waiting
 
