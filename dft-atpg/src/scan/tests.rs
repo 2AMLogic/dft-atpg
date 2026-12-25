@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::fault::{Driver, GateId, GateKind, NetId, ScanCellId};
-use crate::test_support::evaluate_combinational;
+use crate::test_support::{build, chain_names, evaluate_combinational, inputs, nets, stitch, Bits};
 use crate::verilog_name::{is_identifier, is_keyword, KEYWORDS};
 
 /// A two-valued simulator of a [`Design`]: every net is 0 or 1, and
@@ -88,44 +88,6 @@ impl<'a> Simulator<'a> {
     }
 }
 
-/// A deterministic bit generator: the xorshift triple
-/// `x ^= x << 13; x ^= x >> 7; x ^= x << 17` of G. Marsaglia, *Xorshift
-/// RNGs*, Journal of Statistical Software 8(14), 2003.
-struct Bits(u64);
-
-impl Bits {
-    fn next(&mut self) -> bool {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0 >> 63 == 1
-    }
-}
-
-fn nets<const N: usize>(builder: &mut DesignBuilder, names: [&str; N]) -> [NetId; N] {
-    names.map(|name| builder.net(name))
-}
-
-fn inputs<const N: usize>(builder: &mut DesignBuilder, names: [&str; N]) -> [NetId; N] {
-    names.map(|name| {
-        let net = builder.net(name);
-        builder.add_primary_input(net);
-        net
-    })
-}
-
-fn build(builder: DesignBuilder) -> Design {
-    builder
-        .build()
-        .unwrap_or_else(|error| panic!("a valid design was rejected: {error}"))
-}
-
-fn stitch(design: &Design, chains: usize) -> Stitched {
-    design
-        .stitch(chains)
-        .unwrap_or_else(|error| panic!("a stitchable design was rejected: {error}"))
-}
-
 fn diagnostics(design: &Design, chains: usize) -> Diagnostics {
     design
         .stitch(chains)
@@ -136,15 +98,6 @@ fn names<'a>(design: &'a Design, cells: &[ScanCellId]) -> Vec<&'a str> {
     cells
         .iter()
         .map(|&cell| design.flip_flop(cell).name())
-        .collect()
-}
-
-fn chain_names(stitched: &Stitched) -> Vec<Vec<&str>> {
-    stitched
-        .chain_map()
-        .chains()
-        .iter()
-        .map(|chain| names(stitched.design(), chain.flip_flops()))
         .collect()
 }
 
