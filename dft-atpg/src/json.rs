@@ -13,7 +13,7 @@ pub(crate) fn escaped(text: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            control if control.is_control() => write!(out, "\\u{:04x}", u32::from(control as u8))
+            control if control.is_control() => write!(out, "\\u{:04x}", u32::from(control))
                 .expect("writing to a `String` cannot fail"),
             other => out.push(other),
         }

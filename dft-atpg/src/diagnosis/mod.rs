@@ -26,10 +26,10 @@
 //!   by [`index`](Observation::Output), or a scan cell by
 //!   [`chain` and `position`](Observation::Scan), as the chain map
 //!   numbers them.
-//! - [`cut_after`](FailureLog::cut_after) says the log was cut after that
-//!   many failures. A log that holds as many failures as its cut was cut
-//!   at the last of them: what came after is unknown, and never a pass.
-//!   One that holds fewer, or names no cut, is whole.
+//! - [`cut_after`](FailureLog::cut_after) gives the failure count where
+//!   the log stops. A positive cut reached by the log ends coverage at
+//!   its last failure. A cut at zero covers no points. A log that holds
+//!   fewer failures than its cut, or names no cut, is whole.
 //!
 //! # The log order
 //!
@@ -43,11 +43,11 @@
 //!
 //! # What is known
 //!
-//! A point of an applied pattern is *known* when the log is whole, or
-//! when it does not come after the last failure of a cut log. Every
-//! other point is *unknown*: a point after the cut, and every point of a
-//! pattern that was not applied. A known point either failed, as the log
-//! says, or passed. An unknown point is neither and counts for nothing.
+//! The tester observes the primary outputs and the scan cells listed in
+//! the chain order. An observed point of an applied pattern is *known*
+//! when the log is whole or covers the point through its last failure.
+//! Every other point is *unknown* and counts for nothing. A known point
+//! either failed, as the log says, or passed.
 //!
 //! # The candidates and their scores
 //!
@@ -141,6 +141,9 @@ mod json;
 /// JSON; a change to them is a change to this value.
 const SCHEMA: &str = "dft-atpg/diagnosis/1";
 
+/// The rank of a scan cell outside the tester's chain order.
+const UNOBSERVED_RANK: usize = usize::MAX;
+
 /// One observation point a failure names, as the chain map numbers it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Observation {
@@ -175,9 +178,10 @@ pub struct FailureLog {
     pub applied: Vec<usize>,
     /// The failures, each at most once, in the log order.
     pub failures: Vec<Failure>,
-    /// The log was cut after this many failures, when it was cut. A log
-    /// that holds as many failures as this was cut at the last of them;
-    /// one that holds fewer ran to its end.
+    /// The failure count where the log stops, if a cut is set. A positive
+    /// cut reached by the log ends coverage at its last failure. A cut
+    /// at zero covers no points. A log with fewer failures than its cut
+    /// ran to its end.
     pub cut_after: Option<usize>,
 }
 
@@ -308,6 +312,7 @@ impl std::error::Error for LogError {}
 /// A log names a scan cell by chain and position, as the chain map
 /// numbers them, and the chain order says which cell of the netlist that
 /// is. [`ChainOrder::from_stitched`] takes it from a stitched design.
+/// A scan cell absent from the chain order is unknown on every pattern.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChainOrder {
     chains: Vec<Vec<ScanCellId>>,
@@ -575,7 +580,8 @@ pub struct Diagnoser<'a> {
     classes: Vec<(StuckAtFault, Vec<StuckAtFault>)>,
     /// The observation index of every position of every chain.
     chains: Vec<Vec<usize>>,
-    /// Where every observation pin stands in the log order.
+    /// Where each observation pin stands in the log order, or
+    /// [`UNOBSERVED_RANK`] for a scan cell absent from the chains.
     ranks: Vec<usize>,
 }
 
@@ -598,7 +604,7 @@ impl<'a> Diagnoser<'a> {
         let outputs = netlist.primary_outputs().len();
         let mut placed = vec![None; cells];
         let mut ranks: Vec<usize> = (0..outputs).collect();
-        ranks.resize(netlist.combinational_outputs().len(), usize::MAX);
+        ranks.resize(netlist.combinational_outputs().len(), UNOBSERVED_RANK);
         let mut order = Vec::with_capacity(chains.chains.len());
         let mut named = outputs;
         for (chain, positions) in chains.chains.iter().enumerate() {
@@ -771,26 +777,35 @@ impl<'a> Diagnoser<'a> {
         }
         let log_cut = log.cut_after == Some(log.failures.len());
         let cut = last.filter(|_| log_cut);
+        let covered_batches = match cut {
+            Some((pattern, _)) => pattern / 64 + 1,
+            None if log_cut => 0,
+            None => batches,
+        };
         let mut known = vec![vec![0; pins]; batches];
-        for (batch, applied) in applied.chunks(64).enumerate() {
+        for (known, applied) in known
+            .iter_mut()
+            .take(covered_batches)
+            .zip(applied.chunks(64))
+        {
             let lanes = applied
                 .iter()
                 .enumerate()
                 .fold(0, |lanes, (lane, &applied)| {
                     lanes | u64::from(applied) << lane
                 });
-            for (pin, known) in known[batch].iter_mut().enumerate() {
-                *known = lanes;
-                if let Some((pattern, rank)) = cut {
-                    let edge = 1 << (pattern % 64);
-                    *known = match batch.cmp(&(pattern / 64)) {
-                        std::cmp::Ordering::Less => lanes,
-                        std::cmp::Ordering::Equal => {
-                            (lanes & (edge - 1)) | (u64::from(self.ranks[pin] <= rank) * edge)
-                        }
-                        std::cmp::Ordering::Greater => 0,
-                    };
+            for (known, &rank) in known.iter_mut().zip(&self.ranks) {
+                if rank != UNOBSERVED_RANK {
+                    *known = lanes;
                 }
+            }
+        }
+        if let Some((pattern, last_rank)) = cut {
+            let edge = 1u64 << (pattern % 64);
+            let before = edge - 1;
+            for (known, &rank) in known[pattern / 64].iter_mut().zip(&self.ranks) {
+                let through_cut = before | (u64::from(rank <= last_rank) * edge);
+                *known &= through_cut;
             }
         }
         Ok(Knowledge {
@@ -828,5 +843,34 @@ impl<'a> Diagnoser<'a> {
                 Ok((self.ranks[pin], pin))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fault::NetlistBuilder;
+    use crate::sim::Tri;
+
+    #[test]
+    fn a_cut_before_any_failure_has_no_known_points() {
+        // Provenance: original construction. A wire with one applied
+        // pattern per batch, both outside a log cut at zero.
+        let mut builder = NetlistBuilder::new();
+        let wire = builder.net("wire");
+        builder.add_primary_input(wire);
+        builder.add_primary_output(wire);
+        let netlist = builder.build().unwrap();
+        let patterns = vec![Pattern::new([Tri::One]); 65];
+        let diagnoser = Diagnoser::new(&netlist, &patterns, &ChainOrder::none()).unwrap();
+        let log = FailureLog {
+            applied: vec![0, 64],
+            failures: vec![],
+            cut_after: Some(0),
+        };
+
+        let knowledge = diagnoser.knowledge(&log).unwrap();
+        assert!(knowledge.log_cut);
+        assert_eq!(knowledge.known, [vec![0], vec![0]]);
     }
 }

@@ -439,6 +439,51 @@ fn a_cut_log_keeps_the_true_fault_and_counting_what_came_after_as_passes_loses_i
 }
 
 #[test]
+fn unlisted_scan_cells_do_not_affect_the_ranking() {
+    let netlist = scan_counter();
+    let patterns = every_vector(&netlist);
+    let classes = oracle_classes(&netlist, &patterns);
+    // Holding en at 0 changes the carry output and both scan cells.
+    let fault = FaultSite::Stem(netlist.combinational_inputs()[0]).stuck_at(false);
+    let injected = failures(&netlist, &[fault], &patterns);
+
+    for (order, observed_pins) in [
+        (ChainOrder::new(vec![vec![ScanCellId(0)]]), 2),
+        (ChainOrder::none(), 1),
+    ] {
+        let seen: BTreeSet<_> = injected
+            .iter()
+            .copied()
+            .filter(|&(_, pin)| pin < observed_pins)
+            .collect();
+        assert!(!seen.is_empty());
+        assert!(seen.len() < injected.len());
+        let last = *seen.last().unwrap();
+        let mut log = complete(&netlist, &patterns, &seen);
+        let mut diagnoser = Diagnoser::new(&netlist, &patterns, &order).unwrap();
+
+        for cut_after in [None, Some(seen.len())] {
+            log.cut_after = cut_after;
+            let diagnosis = diagnoser.diagnose(&log, usize::MAX).unwrap();
+            assert_eq!(diagnosis.log_cut(), cut_after.is_some());
+            let own = candidate_of(&diagnosis, fault).unwrap();
+            assert_eq!(
+                (own.matched, own.missed, own.extra),
+                (seen.len(), 0, 0),
+                "{order:?}, cut after {cut_after:?}"
+            );
+            check_ranking(
+                &diagnosis,
+                &classes,
+                &seen,
+                &|point| point.1 < observed_pins && (cut_after.is_none() || point <= last),
+                usize::MAX,
+            );
+        }
+    }
+}
+
+#[test]
 fn a_log_no_single_fault_explains_reports_that_no_candidate_matches_exactly() {
     let mut unexplained = 0;
     for (name, netlist) in circuits() {
