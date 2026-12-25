@@ -1,5 +1,5 @@
-//! The circuits, the truth-table oracle and the PODEM budgets that the
-//! integration tests and the unit tests share.
+//! The circuits, the seeded random patterns, the truth-table oracle and the
+//! PODEM budgets that the integration tests and the unit tests share.
 //!
 //! Provenance: original construction. Every circuit here is wired by hand
 //! from the equation in its doc comment, or drawn by [`random_circuit`] from
@@ -429,16 +429,37 @@ pub fn unobserved() -> Netlist {
 /// splitmix64: Guy L. Steele Jr., Doug Lea and Christine H. Flood, "Fast
 /// splittable pseudorandom number generators", OOPSLA 2014. The mixing
 /// step and its constants are public domain.
-struct Rng(u64);
+pub struct Rng(pub u64);
 
 impl Rng {
-    fn below(&mut self, n: usize) -> usize {
+    pub fn below(&mut self, n: usize) -> usize {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         ((z ^ (z >> 31)) % n as u64) as usize
     }
+}
+
+/// `count` patterns whose every input is 0, 1 or X with equal probability,
+/// or only 0 and 1 when `unknowns` is `false`.
+pub fn random_patterns(netlist: &Netlist, seed: u64, count: usize, unknowns: bool) -> Vec<Pattern> {
+    let mut rng = Rng(seed);
+    (0..count)
+        .map(|_| {
+            Pattern::new(
+                netlist
+                    .combinational_inputs()
+                    .iter()
+                    .map(|_| match rng.below(if unknowns { 3 } else { 2 }) {
+                        0 => Tri::Zero,
+                        1 => Tri::One,
+                        _ => Tri::Unknown,
+                    })
+                    .collect::<Vec<Tri>>(),
+            )
+        })
+        .collect()
 }
 
 /// A random circuit of at most six combinational inputs: two to four

@@ -22,7 +22,7 @@ mod common;
 
 use std::collections::HashMap;
 
-use common::{build, gate, input, net, observe};
+use common::{build, gate, input, net, observe, random_patterns};
 use dft_atpg::fault::{
     transition_faults, CollapsedFaults, FaultSite, GateKind, NetId, Netlist, NetlistBuilder, PinId,
     Sink, Transition, TransitionFault,
@@ -234,45 +234,6 @@ fn ternary(netlist: &Netlist) -> Vec<Pattern> {
                         let value = [Tri::Zero, Tri::One, Tri::Unknown][*digits % 3];
                         *digits /= 3;
                         Some(value)
-                    })
-                    .collect::<Vec<Tri>>(),
-            )
-        })
-        .collect()
-}
-
-/// splitmix64: Guy L. Steele Jr., Doug Lea and Christine H. Flood, "Fast
-/// splittable pseudorandom number generators", OOPSLA 2014. The mixing
-/// step and its constants are public domain.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-}
-
-/// `count` patterns whose every input is 0, 1 or X with equal probability.
-fn random_patterns(netlist: &Netlist, seed: u64, count: usize) -> Vec<Pattern> {
-    let mut rng = Rng(seed);
-    (0..count)
-        .map(|_| {
-            Pattern::new(
-                netlist
-                    .combinational_inputs()
-                    .iter()
-                    .map(|_| match rng.below(3) {
-                        0 => Tri::Zero,
-                        1 => Tri::One,
-                        _ => Tri::Unknown,
                     })
                     .collect::<Vec<Tri>>(),
             )
@@ -900,7 +861,7 @@ fn a_site_that_depends_only_on_primary_inputs_is_never_detected() {
         let faults = both(independent.clone());
         let mut patterns: Vec<Pattern> =
             binary(&netlist).iter().map(|bits| pattern(bits)).collect();
-        patterns.extend(random_patterns(&netlist, 9, 130));
+        patterns.extend(random_patterns(&netlist, 9, 130, true));
         no_detection(&netlist, &faults, &patterns);
 
         // The guard is not vacuous: the same patterns do detect faults at
@@ -963,7 +924,7 @@ fn every_reported_detection_holds_under_every_completion_of_the_pattern() {
         [scan_path(), common::scan_adder(3), common::scan_counter()]
             .into_iter()
             .map(|netlist| {
-                let patterns = random_patterns(&netlist, 21, 130);
+                let patterns = random_patterns(&netlist, 21, 130, true);
                 (netlist, patterns)
             })
             .collect();
@@ -989,7 +950,7 @@ fn verdicts_and_first_detections_do_not_depend_on_the_batching() {
     // pattern at a time in a fresh simulator.
     for netlist in [scan_path(), common::scan_adder(3), common::scan_counter()] {
         let faults = all_faults(&netlist);
-        let patterns = random_patterns(&netlist, 5, 130);
+        let patterns = random_patterns(&netlist, 5, 130, true);
         let expected = alone(&netlist, &faults, &patterns);
         for chunk in [1, 63, 64, 65, 100, usize::MAX] {
             check_run(

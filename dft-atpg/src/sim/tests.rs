@@ -10,7 +10,7 @@
 
 use super::logic::evaluate;
 use super::*;
-use crate::common::{build, gate, input, observe, raw_faults};
+use crate::common::{build, gate, input, observe, random_patterns, raw_faults, Rng};
 use crate::fault::{
     Arity, CollapsedFaults, FaultSite, GateId, GateKind, NetId, Netlist, NetlistBuilder,
     StuckAtFault,
@@ -412,44 +412,6 @@ fn wires_only() -> NetlistBuilder {
     let inputs = input_list(&mut builder, &["a", "b"]);
     observe(&mut builder, &inputs);
     builder
-}
-
-/// splitmix64: Guy L. Steele Jr., Doug Lea and Christine H. Flood, "Fast
-/// splittable pseudorandom number generators", OOPSLA 2014. The mixing
-/// step and its constants are public domain.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-
-    fn pattern(&mut self, netlist: &Netlist, unknowns: bool) -> Pattern {
-        Pattern::new(
-            netlist
-                .combinational_inputs()
-                .iter()
-                .map(|_| match self.below(if unknowns { 3 } else { 2 }) {
-                    0 => Tri::Zero,
-                    1 => Tri::One,
-                    _ => Tri::Unknown,
-                })
-                .collect::<Vec<Tri>>(),
-        )
-    }
-}
-
-fn random_patterns(netlist: &Netlist, seed: u64, count: usize, unknowns: bool) -> Vec<Pattern> {
-    let mut rng = Rng(seed);
-    (0..count).map(|_| rng.pattern(netlist, unknowns)).collect()
 }
 
 /// Every three-valued input combination, for a netlist with few inputs.
