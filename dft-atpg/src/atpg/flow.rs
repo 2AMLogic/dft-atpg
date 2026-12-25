@@ -282,11 +282,14 @@ impl TestSet {
     }
 }
 
-/// Counters of one [`Flow::run`].
+/// Counters of one [`Flow::run`] or
+/// [`TransitionFlow::run`](super::TransitionFlow::run).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
-    /// Representatives the generator was asked about. A representative
-    /// that a pattern before its turn definitely detects is never asked.
+    /// Faults the generator was asked about: representatives for a
+    /// [`Flow`], transition faults for a
+    /// [`TransitionFlow`](super::TransitionFlow). A fault that a pattern
+    /// before its turn definitely detects is never asked.
     pub targets: usize,
     /// Test cubes before compaction: one per test the generator returned
     /// that no open cube could take. Without compaction every test is a
