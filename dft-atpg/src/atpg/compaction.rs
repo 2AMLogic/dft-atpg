@@ -45,7 +45,7 @@
 mod tests;
 
 use crate::fault::Netlist;
-use crate::sim::{FaultSimulator, Pattern, SimulationError, Tri};
+use crate::sim::{FaultSimulator, Pattern, SimulationError, TransitionSimulator, Tri};
 
 /// How a cube that still holds X values is completed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,27 +94,43 @@ pub fn merge(pattern: &Pattern, other: &Pattern) -> Option<Pattern> {
 /// Returns the [`SimulationError`] of the first replay, for a pattern
 /// that does not hold one value per combinational input of `netlist`.
 pub fn compact(netlist: &Netlist, patterns: &[Pattern]) -> Result<Vec<Pattern>, SimulationError> {
-    let count = patterns.len();
-    let mut keep = vec![false; count];
     let mut simulator = FaultSimulator::new(netlist);
-    // The replay takes the last 64 patterns first, then the 64 before
-    // them, each batch from its end.
-    let mut end = count;
-    while end > 0 {
-        let start = end.saturating_sub(64);
-        let batch: Vec<Pattern> = patterns[start..end].iter().rev().cloned().collect();
-        simulator.simulate(&batch)?;
-        end = start;
+    simulator.simulate(&reversed(patterns))?;
+    let detecting = simulator.detections().iter().map(|hit| hit.pattern);
+    Ok(keep_reversed(patterns, detecting))
+}
+
+/// [`compact`] over every transition fault of `netlist` under launch on
+/// capture: the patterns that are the last to detect some fault.
+pub(super) fn compact_transitions(
+    netlist: &Netlist,
+    patterns: &[Pattern],
+) -> Result<Vec<Pattern>, SimulationError> {
+    let mut simulator = TransitionSimulator::new(netlist);
+    simulator.simulate(&reversed(patterns))?;
+    let detecting = simulator.detections().iter().map(|hit| hit.pattern);
+    Ok(keep_reversed(patterns, detecting))
+}
+
+/// The patterns from the last to the first, which a simulator takes in
+/// batches of 64.
+fn reversed(patterns: &[Pattern]) -> Vec<Pattern> {
+    patterns.iter().rev().cloned().collect()
+}
+
+/// Returns the patterns that `detecting` names, by their positions in the
+/// reversed list, in their original order.
+fn keep_reversed(patterns: &[Pattern], detecting: impl Iterator<Item = usize>) -> Vec<Pattern> {
+    let mut keep = vec![false; patterns.len()];
+    for position in detecting {
+        keep[patterns.len() - 1 - position] = true;
     }
-    for detection in simulator.detections() {
-        keep[count - 1 - detection.pattern] = true;
-    }
-    Ok(patterns
+    patterns
         .iter()
         .zip(keep)
         .filter(|(_, keep)| *keep)
         .map(|(pattern, _)| pattern.clone())
-        .collect())
+        .collect()
 }
 
 /// The test cubes of a run, at most one of them open to be merged into.
