@@ -1,4 +1,6 @@
-//! Two-frame launch-on-capture simulation of transition faults.
+//! Two-frame simulation of transition faults: the launch-on-capture
+//! scheme, and the frame-2 and fault-dropping code it shares with launch on
+//! shift.
 //!
 //! A transition fault delays one edge of a signal, so no single frame of
 //! the combinational logic shows it: the test must *launch* the change
@@ -32,6 +34,10 @@
 //! fault amounts to. A transition fault a batch detects is recorded at its
 //! first detecting pattern and leaves the worklist, as a stuck-at fault
 //! does.
+//!
+//! [`LaunchOnShiftSimulator`](super::LaunchOnShiftSimulator) makes the two
+//! frames from the scan chains instead. Everything after frame 1 is the
+//! same code.
 //!
 //! ```
 //! use dft_atpg::fault::{FaultSite, GateKind, NetlistBuilder};
@@ -68,6 +74,16 @@ use std::collections::{HashMap, HashSet};
 
 use super::{check_patterns, FaultSimulator, Logic, Pattern, SimulationError};
 use crate::fault::{transition_faults, FaultSite, Netlist, StuckAtFault, TransitionFault};
+
+/// How the two frames of a transition test are made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LaunchScheme {
+    /// Frame 2 holds the state the circuit captured in frame 1.
+    OnCapture,
+    /// Frame 1 holds the scan state one shift before the fully loaded
+    /// state, which frame 2 holds.
+    OnShift,
+}
 
 /// The patterns of one batch that definitely detect one transition fault.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,7 +126,15 @@ pub struct TransitionBatchReport {
     pub detections: Vec<TransitionFaultLanes>,
 }
 
-/// Simulates a netlist's transition faults over two frames per pattern.
+impl TransitionBatchReport {
+    /// Returns [`LaunchScheme::OnCapture`], the scheme of this report.
+    pub const fn scheme(&self) -> LaunchScheme {
+        LaunchScheme::OnCapture
+    }
+}
+
+/// Simulates a netlist's transition faults over two frames per pattern,
+/// launched on capture.
 ///
 /// Built by [`new`](TransitionSimulator::new) for the uncollapsed
 /// [`transition_faults`] or by [`with_faults`](TransitionSimulator::with_faults)
@@ -118,20 +142,16 @@ pub struct TransitionBatchReport {
 /// the batch ends. A netlist without scan cells never detects one: with
 /// the primary inputs held, no site changes between the frames.
 pub struct TransitionSimulator<'a> {
-    netlist: &'a Netlist,
     /// Evaluates frame 1, fault-free, and keeps its good value of every
     /// net.
     launch: FaultSimulator<'a>,
-    active: Vec<TransitionFault>,
-    seen: HashSet<TransitionFault>,
-    detections: Vec<TransitionDetection>,
-    patterns_simulated: usize,
+    worklist: Worklist<'a>,
 }
 
 impl<'a> TransitionSimulator<'a> {
     /// Creates a simulator for every transition fault of `netlist`, uncollapsed.
     pub fn new(netlist: &'a Netlist) -> Self {
-        Self::with_worklist(netlist, transition_faults(netlist).collect())
+        Self::with_worklist(Worklist::all(netlist))
     }
 
     /// Creates a simulator for `faults` of `netlist`, in raw fault order
@@ -144,51 +164,45 @@ impl<'a> TransitionSimulator<'a> {
         netlist: &'a Netlist,
         faults: impl IntoIterator<Item = TransitionFault>,
     ) -> Self {
-        let wanted: HashSet<TransitionFault> = faults
-            .into_iter()
-            .inspect(|fault| check_site(netlist, *fault))
-            .collect();
-        let worklist = transition_faults(netlist)
-            .filter(|fault| wanted.contains(fault))
-            .collect();
-        Self::with_worklist(netlist, worklist)
+        Self::with_worklist(Worklist::chosen(netlist, faults))
     }
 
-    fn with_worklist(netlist: &'a Netlist, worklist: Vec<TransitionFault>) -> Self {
+    fn with_worklist(worklist: Worklist<'a>) -> Self {
         Self {
-            netlist,
-            launch: FaultSimulator::with_faults(netlist, []),
-            active: worklist,
-            seen: HashSet::new(),
-            detections: Vec::new(),
-            patterns_simulated: 0,
+            launch: FaultSimulator::with_faults(worklist.netlist, []),
+            worklist,
         }
     }
 
     /// Returns the netlist being simulated.
     pub fn netlist(&self) -> &'a Netlist {
-        self.netlist
+        self.worklist.netlist
+    }
+
+    /// Returns [`LaunchScheme::OnCapture`].
+    pub const fn scheme(&self) -> LaunchScheme {
+        LaunchScheme::OnCapture
     }
 
     /// Returns how many patterns the simulator has been given.
     pub fn patterns_simulated(&self) -> usize {
-        self.patterns_simulated
+        self.worklist.patterns_simulated
     }
 
     /// Returns every detection so far, in pattern order and, for one
     /// pattern, in raw fault order.
     pub fn detections(&self) -> &[TransitionDetection] {
-        &self.detections
+        &self.worklist.detections
     }
 
     /// Returns the faults still in the worklist, in raw order.
     pub fn undetected(&self) -> &[TransitionFault] {
-        &self.active
+        &self.worklist.active
     }
 
     /// Returns whether `fault` was in the worklist and has been detected.
     pub fn detected(&self, fault: TransitionFault) -> bool {
-        self.seen.contains(&fault)
+        self.worklist.seen.contains(&fault)
     }
 
     /// Simulates `patterns` in batches of 64, two frames each, and returns
@@ -206,21 +220,18 @@ impl<'a> TransitionSimulator<'a> {
         &mut self,
         patterns: &[Pattern],
     ) -> Result<Vec<TransitionBatchReport>, SimulationError> {
-        check_patterns(self.netlist, patterns)?;
+        check_patterns(self.netlist(), patterns)?;
         let mut reports = Vec::with_capacity(patterns.len().div_ceil(64));
-        let mut first_pattern = self.patterns_simulated;
         for chunk in patterns.chunks(64) {
-            reports.push(self.simulate_batch(first_pattern, chunk));
-            first_pattern += chunk.len();
+            reports.push(self.simulate_batch(chunk));
         }
-        self.patterns_simulated = first_pattern;
         Ok(reports)
     }
 
     /// Runs the two frames of one batch, then records and drops what the
     /// batch detected.
-    fn simulate_batch(&mut self, first_pattern: usize, chunk: &[Pattern]) -> TransitionBatchReport {
-        let netlist = self.netlist;
+    fn simulate_batch(&mut self, chunk: &[Pattern]) -> TransitionBatchReport {
+        let netlist = self.worklist.netlist;
         self.launch
             .simulate(chunk)
             .expect("the pattern lengths were checked");
@@ -241,11 +252,82 @@ impl<'a> TransitionSimulator<'a> {
                 Pattern::new(values)
             })
             .collect();
+        let batch = self.worklist.capture(launched, &frame);
+
+        TransitionBatchReport {
+            first_pattern: batch.first_pattern,
+            patterns: chunk.len(),
+            captured,
+            good_outputs: batch.good_outputs,
+            detections: batch.detections,
+        }
+    }
+}
+
+/// The transition faults a simulator still looks for and what it has
+/// detected: everything of a two-frame simulation that does not depend on
+/// how the frames were made.
+pub(super) struct Worklist<'a> {
+    pub(super) netlist: &'a Netlist,
+    pub(super) active: Vec<TransitionFault>,
+    pub(super) seen: HashSet<TransitionFault>,
+    pub(super) detections: Vec<TransitionDetection>,
+    pub(super) patterns_simulated: usize,
+}
+
+/// What frame 2 of one batch gave.
+pub(super) struct CaptureBatch {
+    pub(super) first_pattern: usize,
+    pub(super) good_outputs: Vec<Logic>,
+    pub(super) detections: Vec<TransitionFaultLanes>,
+}
+
+impl<'a> Worklist<'a> {
+    /// Every transition fault of `netlist`.
+    pub(super) fn all(netlist: &'a Netlist) -> Self {
+        Self::new(netlist, transition_faults(netlist).collect())
+    }
+
+    /// The faults of `faults`, in raw fault order and without repeats.
+    /// Panics if one names a site outside the netlist.
+    pub(super) fn chosen(
+        netlist: &'a Netlist,
+        faults: impl IntoIterator<Item = TransitionFault>,
+    ) -> Self {
+        let wanted: HashSet<TransitionFault> = faults
+            .into_iter()
+            .inspect(|fault| check_site(netlist, *fault))
+            .collect();
+        let active = transition_faults(netlist)
+            .filter(|fault| wanted.contains(fault))
+            .collect();
+        Self::new(netlist, active)
+    }
+
+    fn new(netlist: &'a Netlist, active: Vec<TransitionFault>) -> Self {
+        Self {
+            netlist,
+            active,
+            seen: HashSet::new(),
+            detections: Vec::new(),
+            patterns_simulated: 0,
+        }
+    }
+
+    /// Runs frame 2 of the next batch, `frame`, after the frame 1 whose
+    /// good value of every net is `launched`, then records and drops what
+    /// the batch detected. `frame` holds from 1 to 64 patterns of one value
+    /// per combinational input.
+    pub(super) fn capture(&mut self, launched: &[Logic], frame: &[Pattern]) -> CaptureBatch {
+        let netlist = self.netlist;
+        let first_pattern = self.patterns_simulated;
+        self.patterns_simulated += frame.len();
+
         let mut capture =
             FaultSimulator::with_faults(netlist, self.active.iter().map(|fault| fault.stuck_at()));
         let report = capture
-            .simulate(&frame)
-            .expect("a derived frame has one value per combinational input")
+            .simulate(frame)
+            .expect("a frame has one value per combinational input")
             .remove(0);
 
         let stuck: HashMap<StuckAtFault, u64> = report
@@ -280,10 +362,8 @@ impl<'a> TransitionSimulator<'a> {
         }
         self.active.retain(|fault| !self.seen.contains(fault));
 
-        TransitionBatchReport {
+        CaptureBatch {
             first_pattern,
-            patterns: chunk.len(),
-            captured,
             good_outputs: report.good_outputs,
             detections,
         }
