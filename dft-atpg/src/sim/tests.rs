@@ -10,6 +10,7 @@
 
 use super::logic::evaluate;
 use super::*;
+use crate::common::{build, gate, input, observe, raw_faults};
 use crate::fault::{
     Arity, CollapsedFaults, FaultSite, GateId, GateKind, NetId, Netlist, NetlistBuilder,
     StuckAtFault,
@@ -182,15 +183,6 @@ fn known(value: bool) -> Tri {
     }
 }
 
-fn raw_faults(netlist: &Netlist) -> Vec<StuckAtFault> {
-    netlist
-        .nets()
-        .map(FaultSite::Stem)
-        .chain(netlist.pins().map(FaultSite::Pin))
-        .flat_map(|site| [site.stuck_at(false), site.stuck_at(true)])
-        .collect()
-}
-
 fn scalar_table(
     netlist: &Netlist,
     patterns: &[Pattern],
@@ -295,30 +287,6 @@ fn check_against_scalar(name: &str, netlist: &Netlist, patterns: &[Pattern]) {
         );
     }
     assert_eq!(simulator.patterns_simulated(), patterns.len(), "{name}");
-}
-
-fn input(builder: &mut NetlistBuilder, name: &str) -> NetId {
-    let net = builder.net(name);
-    builder.add_primary_input(net);
-    net
-}
-
-fn gate(builder: &mut NetlistBuilder, name: &str, kind: GateKind, inputs: &[NetId]) -> NetId {
-    let net = builder.net(name);
-    builder.add_gate(kind, net, inputs);
-    net
-}
-
-fn observe(builder: &mut NetlistBuilder, nets: &[NetId]) {
-    for &net in nets {
-        builder.add_primary_output(net);
-    }
-}
-
-fn build(builder: NetlistBuilder) -> Netlist {
-    builder
-        .build()
-        .unwrap_or_else(|error| panic!("a valid netlist was rejected: {error}"))
 }
 
 fn input_list(builder: &mut NetlistBuilder, names: &[&str]) -> Vec<NetId> {

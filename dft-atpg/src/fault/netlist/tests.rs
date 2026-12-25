@@ -3,6 +3,7 @@
 //! Every circuit here is an original fixture written from its equations.
 
 use super::*;
+use crate::common::{build, net};
 use crate::fault::Arity;
 
 /// Creates one net per name, in order.
@@ -19,22 +20,10 @@ fn inputs<const N: usize>(builder: &mut NetlistBuilder, names: [&str; N]) -> [Ne
     })
 }
 
-fn build(builder: NetlistBuilder) -> Netlist {
-    builder
-        .build()
-        .unwrap_or_else(|error| panic!("a valid netlist was rejected: {error}"))
-}
-
 fn error(builder: NetlistBuilder) -> NetlistError {
     builder
         .build()
         .expect_err("an invalid netlist was accepted")
-}
-
-fn net(netlist: &Netlist, name: &str) -> NetId {
-    netlist
-        .net_id(name)
-        .unwrap_or_else(|| panic!("no net called {name}"))
 }
 
 fn level(netlist: &Netlist, name: &str) -> u32 {

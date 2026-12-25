@@ -1,5 +1,5 @@
 //! The circuits, the truth-table oracle and the PODEM budgets that the
-//! integration tests and the PODEM unit tests share.
+//! integration tests and the unit tests share.
 //!
 //! Provenance: original construction. Every circuit here is wired by hand
 //! from the equation in its doc comment, or drawn by [`random_circuit`] from
@@ -14,11 +14,11 @@
 //! off the truth tables.
 //!
 //! Each integration test that needs this module declares it with `mod
-//! common;`. The PODEM unit tests stay inside the crate, where the search
-//! audits its own state, and read this same file through a `#[path]`
-//! attribute in `src/podem/tests.rs`. The `dft_atpg::` paths below resolve
-//! there through the `extern crate self as dft_atpg;` of the unit-test
-//! build in `src/lib.rs`.
+//! common;`. The unit tests stay inside the crate, where the PODEM search
+//! audits its own state, and read this same file as `crate::common`,
+//! through the `#[path]` attribute in `src/lib.rs`. The `dft_atpg::` paths
+//! below resolve there through the `extern crate self as dft_atpg;` of the
+//! unit-test build.
 
 // Every test binary compiles this module for itself and uses only part of
 // it, so what one of them leaves unused is not dead.
