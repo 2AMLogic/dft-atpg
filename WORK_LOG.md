@@ -12,6 +12,14 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-25
 
+- **PR #95**: atpg: return Counters from TransitionTestSet instead of three uncalled accessors
+- **PR #96**: simplify: show the core's coverage report in the wasm workbench (#88)
+- **PR #94**: simplify: share the design-building helpers of the export and scan unit tests through test_support
+- **PR #93**: Simulate launch-on-shift transition tests using the scan chain order
+- **Issue #90** (closed): simplify: return Counters from TransitionTestSet instead of three uncalled accessors
+- **Issue #88** (closed): simplify: show the core's coverage report in the wasm workbench instead of rebuilding it in JavaScript
+- **Issue #92** (closed): simplify: share the design-building helpers of the export and scan unit tests through test_support
+- **Issue #72** (closed): Simulate launch-on-shift transition tests using the scan chain order
 - **PR #89**: simplify: keep one seeded generator and one random_patterns helper in tests/common
 - **PR #87**: atpg: generate launch-on-capture transition tests with PODEM and the SAT fallback
 - **PR #84**: simplify: write the wasm workbench's flip-flop pin errors once each

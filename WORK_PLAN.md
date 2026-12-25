@@ -8,7 +8,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-25T11:45:27Z (snapshot; compare against live labels)_
+_Generated: 2026-12-25T14:15:33Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -26,7 +26,6 @@ _None._
 `loom:important`; taken before unlabelled work.
 
 - **#71**: Run the Icarus and Yosys oracle tests in CI, and fail there when a tool is missing
-- **#72**: Simulate launch-on-shift transition tests using the scan chain order
 
 ## Ready
 
@@ -34,7 +33,6 @@ Human-approved issues (`loom:issue`) ready for implementation — excluding held
 
 - **#69**: Rank candidate stuck-at faults from the failing responses of a scan test
 - **#71**: Run the Icarus and Yosys oracle tests in CI, and fail there when a tool is missing
-- **#72**: Simulate launch-on-shift transition tests using the scan chain order
 - **#79**: simplify: remove the unreachable "top" module fallback and the redundant GroupedPort::escaped field in the wasm workbench
 
 ## Issues with Open PRs (Not Dispatchable)
@@ -67,12 +65,10 @@ Issues carrying `loom:curated`.
 
 - **#69**: Rank candidate stuck-at faults from the failing responses of a scan test *(curated)*
 - **#71**: Run the Icarus and Yosys oracle tests in CI, and fail there when a tool is missing *(curated)*
-- **#72**: Simulate launch-on-shift transition tests using the scan chain order *(curated)*
 
 ## Proposed (Architect / Hermit)
 
-- **#88**: simplify: show the core's coverage report in the wasm workbench instead of rebuilding it in JavaScript *(hermit)*
-- **#90**: simplify: return Counters from TransitionTestSet instead of three uncalled accessors *(hermit)*
+_None._
 
 ## Epics
 
@@ -84,13 +80,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 2 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 4 |
+| Important | 1 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 3 |
 | In Progress (`loom:building`) | 0 |
 | Held, no other bucket | 1 |
 | PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 3 |
-| Architect / Hermit proposals | 2 |
+| Curated | 2 |
+| Architect / Hermit proposals | 0 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
