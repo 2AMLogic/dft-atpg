@@ -172,43 +172,30 @@ pub fn parse_structural_module(source: &str) -> Result<ParsedModule, String> {
         builder.add_gate(gate.kind(), mapped_nets[gate.output().index()], &inputs);
     }
 
-    for (cell_id, dff) in netlist.scan_cells().zip(&dffs) {
-        let clk_orig = netlist.net_id(&dff.clock.name).ok_or_else(|| {
+    let mapped_net = |r: &NetRef, pin: &str, inst: &str| {
+        let id = netlist.net_id(&r.name).ok_or_else(|| {
             format!(
-                "{}:{}: undeclared net `{}` on pin `C` of `{}`",
-                dff.clock.line, dff.clock.col, dff.clock.name, dff.name
+                "{}:{}: undeclared net `{}` on pin `{pin}` of `{inst}`",
+                r.line, r.col, r.name
             )
         })?;
+        Ok::<NetId, String>(mapped_nets[id.index()])
+    };
+
+    for (cell_id, dff) in netlist.scan_cells().zip(&dffs) {
         let clock = Clock {
-            net: mapped_nets[clk_orig.index()],
+            net: mapped_net(&dff.clock, "C", &dff.name)?,
             edge: dff.spec.edge,
         };
-        let reset = match (&dff.spec.reset, &dff.reset) {
+        let reset_net = dff
+            .reset
+            .as_ref()
+            .map(|r| mapped_net(r, "R", &dff.name))
+            .transpose()?;
+        let reset = match (dff.spec.reset, reset_net) {
             (ResetSpec::None, _) => Reset::None,
-            (ResetSpec::Sync { value }, Some(r_ref)) => {
-                let rst_orig = netlist.net_id(&r_ref.name).ok_or_else(|| {
-                    format!(
-                        "{}:{}: undeclared net `{}` on pin `R` of `{}`",
-                        r_ref.line, r_ref.col, r_ref.name, dff.name
-                    )
-                })?;
-                Reset::Synchronous {
-                    net: mapped_nets[rst_orig.index()],
-                    value: *value,
-                }
-            }
-            (ResetSpec::Async { value }, Some(r_ref)) => {
-                let rst_orig = netlist.net_id(&r_ref.name).ok_or_else(|| {
-                    format!(
-                        "{}:{}: undeclared net `{}` on pin `R` of `{}`",
-                        r_ref.line, r_ref.col, r_ref.name, dff.name
-                    )
-                })?;
-                Reset::Asynchronous {
-                    net: mapped_nets[rst_orig.index()],
-                    value: *value,
-                }
-            }
+            (ResetSpec::Sync { value }, Some(net)) => Reset::Synchronous { net, value },
+            (ResetSpec::Async { value }, Some(net)) => Reset::Asynchronous { net, value },
             (_, None) => unreachable!("validated pin R presence"),
         };
 
@@ -314,6 +301,11 @@ fn parse_one_dff<'a>(
         return Err(err_at(*open_tok, "expected `(` after instance name".into()));
     }
 
+    let repeated = |pin_tok: VerilogToken<'_>| {
+        let (pin, inst) = (token_name(pin_tok.text), token_name(inst_tok.text));
+        err_at(pin_tok, format!("repeated pin `{pin}` on `{inst}`"))
+    };
+
     let mut idx = start_idx + 3;
     let mut pin_c: Option<NetRef> = None;
     let mut pin_r: Option<NetRef> = None;
@@ -373,36 +365,24 @@ fn parse_one_dff<'a>(
             match token_name(pin_tok.text) {
                 "C" => {
                     if pin_c.is_some() {
-                        return Err(err_at(
-                            *pin_tok,
-                            format!("repeated pin `C` on `{}`", token_name(inst_tok.text)),
-                        ));
+                        return Err(repeated(*pin_tok));
                     }
                     pin_c = Some(parse_one_bit_net_ref(expr_tokens, "C")?);
                 }
                 "R" if spec.needs_reset() => {
                     if pin_r.is_some() {
-                        return Err(err_at(
-                            *pin_tok,
-                            format!("repeated pin `R` on `{}`", token_name(inst_tok.text)),
-                        ));
+                        return Err(repeated(*pin_tok));
                     }
                     pin_r = Some(parse_one_bit_net_ref(expr_tokens, "R")?);
                 }
                 "D" => {
                     if pin_d_raw.replace(raw_slice).is_some() {
-                        return Err(err_at(
-                            *pin_tok,
-                            format!("repeated pin `D` on `{}`", token_name(inst_tok.text)),
-                        ));
+                        return Err(repeated(*pin_tok));
                     }
                 }
                 "Q" => {
                     if pin_q_raw.replace(raw_slice).is_some() {
-                        return Err(err_at(
-                            *pin_tok,
-                            format!("repeated pin `Q` on `{}`", token_name(inst_tok.text)),
-                        ));
+                        return Err(repeated(*pin_tok));
                     }
                 }
                 other => {
