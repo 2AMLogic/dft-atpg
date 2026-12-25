@@ -6,7 +6,7 @@ Clean-room MIT Rust scan-chain DRC/insertion, 64-way bit-parallel fault simulato
 primitive gate graph, a mapped structural Verilog reader, stuck-at fault
 enumeration and structural collapse, a 64-pattern bit-parallel fault
 simulator, launch-on-capture two-frame transition fault simulation and test
-generation, PODEM with a CDCL SAT fallback, pattern compaction and coverage reports, scan DRC
+generation, launch-on-shift transition fault simulation, PODEM with a CDCL SAT fallback, pattern compaction and coverage reports, scan DRC
 and balanced full-scan chain insertion, self-checking Verilog testbenches for
 scan replay, and a CI check for the clean-room licence
 boundary. See [ROADMAP.md](ROADMAP.md) for the plan.

@@ -30,7 +30,9 @@
 //! frame, the state it captures drives the second, and a transition fault
 //! is detected when the first frame leaves its site at the value the
 //! delayed edge starts from and the second frame detects the stuck-at
-//! fault of that value there.
+//! fault of that value there. [`LaunchOnShiftSimulator`] applies the same
+//! rule to the two frames of launch on shift: the scan state one shift
+//! before the load is complete, then the loaded state.
 //!
 //! ```
 //! use dft_atpg::fault::{FaultSite, GateKind, NetlistBuilder};
@@ -62,6 +64,7 @@
 //! ```
 
 mod logic;
+mod shift;
 #[cfg(test)]
 mod tests;
 mod transition;
@@ -72,8 +75,12 @@ use std::fmt;
 use crate::fault::{CollapsedFaults, FaultSite, GateId, Netlist, PinId, StuckAtFault};
 pub(crate) use logic::evaluate;
 pub use logic::{Logic, Tri};
+pub use shift::{
+    LaunchOnShiftBatchReport, LaunchOnShiftError, LaunchOnShiftSimulator, ShiftPattern,
+};
 pub use transition::{
-    TransitionBatchReport, TransitionDetection, TransitionFaultLanes, TransitionSimulator,
+    LaunchScheme, TransitionBatchReport, TransitionDetection, TransitionFaultLanes,
+    TransitionSimulator,
 };
 
 /// One test pattern: the value of every combinational input of a
@@ -108,6 +115,16 @@ pub enum SimulationError {
         /// The number of input values the pattern holds.
         found: usize,
     },
+    /// A [`ShiftPattern`] gives pushed-out bits, but not one per scan
+    /// chain. Nothing of the call was simulated.
+    PushedOutLength {
+        /// The offending pattern's index in the call.
+        pattern: usize,
+        /// The number of scan chains.
+        expected: usize,
+        /// The number of pushed-out bits the pattern holds.
+        found: usize,
+    },
 }
 
 impl fmt::Display for SimulationError {
@@ -120,6 +137,14 @@ impl fmt::Display for SimulationError {
             } => write!(
                 f,
                 "pattern {pattern} has {found} input values, but the netlist has {expected} combinational inputs"
+            ),
+            SimulationError::PushedOutLength {
+                pattern,
+                expected,
+                found,
+            } => write!(
+                f,
+                "pattern {pattern} has {found} pushed-out bits, but the number of scan chains is {expected}"
             ),
         }
     }
