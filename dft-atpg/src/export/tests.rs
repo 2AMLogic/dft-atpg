@@ -15,7 +15,7 @@ use std::io::ErrorKind;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{Expect, Pattern, PatternError, Testbench};
+use super::{Capture, Expect, Pattern, PatternError, Testbench};
 use crate::fault::{GateKind, NetId, ScanCellId};
 use crate::scan::{Clock, Design, DesignBuilder, Reset, Stitched, SCAN_EN, SCAN_IN, SCAN_OUT};
 use crate::test_support::evaluate_combinational;
@@ -212,6 +212,7 @@ fn unit() -> Design {
 fn set() -> Pattern {
     Pattern {
         name: "set".to_owned(),
+        capture: Capture::Single,
         load: vec![vec![true]],
         inputs: vec![true],
         outputs: vec![One],
@@ -271,6 +272,7 @@ fn delta_patterns() -> Vec<Pattern> {
     vec![
         Pattern {
             name: "count".to_owned(),
+            capture: Capture::Single,
             load: vec![vec![false, true, true], vec![false, true]],
             inputs: vec![false, true, false, true],
             outputs: vec![Zero, One, One],
@@ -278,6 +280,7 @@ fn delta_patterns() -> Vec<Pattern> {
         },
         Pattern {
             name: "reset".to_owned(),
+            capture: Capture::Single,
             load: vec![vec![true, true, false], vec![true, false]],
             inputs: vec![true, false, true, false],
             outputs: vec![DontCare, DontCare, One],
@@ -285,6 +288,7 @@ fn delta_patterns() -> Vec<Pattern> {
         },
         Pattern {
             name: "toggle".to_owned(),
+            capture: Capture::Single,
             load: vec![vec![true, false, true], vec![false, false]],
             inputs: vec![false, true, true, true],
             outputs: vec![One, DontCare, One],
@@ -312,6 +316,7 @@ fn lane() -> Design {
 fn fill() -> Pattern {
     Pattern {
         name: "fill".to_owned(),
+        capture: Capture::Single,
         load: vec![vec![false]],
         inputs: vec![true],
         outputs: vec![],
@@ -353,6 +358,7 @@ fn awkward() -> Design {
 fn poke() -> Pattern {
     Pattern {
         name: "poke".to_owned(),
+        capture: Capture::Single,
         load: vec![vec![false]],
         inputs: vec![true, true, false, false, false, true, false],
         outputs: vec![Zero, One, Zero],
@@ -1142,6 +1148,7 @@ fn icarus_agrees_with_a_model_that_never_shifts_on_every_chain_count() {
                 .collect();
             patterns.push(Pattern {
                 name: format!("random{index}"),
+                capture: Capture::Single,
                 load: by_position(&state),
                 inputs: driven,
                 outputs,
@@ -1205,6 +1212,7 @@ fn last_chain_only() -> Pattern {
     let last = usize::BITS;
     Pattern {
         name: "last".to_owned(),
+        capture: Capture::Single,
         load: (0..=last).map(|chain| vec![chain == last]).collect(),
         inputs: vec![],
         outputs: vec![],

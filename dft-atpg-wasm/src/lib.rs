@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use dft_atpg::atpg::{Fill, Flow, Status, TestSet};
-use dft_atpg::export::{Expect, Pattern as ExportPattern, Testbench};
+use dft_atpg::export::{Capture, Expect, Pattern as ExportPattern, Testbench};
 use dft_atpg::fault::{
     Driver, FaultSite, GateKind, NetId, Netlist, NetlistBuilder, PinId, ScanCellId, Sink,
     StuckAtFault,
@@ -534,6 +534,7 @@ fn build_scan_testbench(
 
         export_patterns.push(ExportPattern {
             name: format!("p{p_idx}"),
+            capture: Capture::Single,
             load,
             inputs,
             outputs,

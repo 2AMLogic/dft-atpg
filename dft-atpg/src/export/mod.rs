@@ -13,10 +13,11 @@
 //!
 //! | Member | Length | An entry is |
 //! |---|---|---|
+//! | [`capture`](Pattern::capture) | one [`Capture`] | how many functional edges lie between the load and the unload: one ([`Capture::Single`]) or two ([`Capture::LaunchOnCapture`]) |
 //! | [`load`](Pattern::load) | one vector per chain, each as long as the chain | the bit the flip-flop at position `p` of chain `k` holds once the load is over |
-//! | [`inputs`](Pattern::inputs) | one bit per primary input other than the clock, in declaration order | the value on that input from the start of the load until the capture edge |
-//! | [`outputs`](Pattern::outputs) | one bit per primary output, in declaration order | what that output shows once the capture inputs have settled, before the capture edge |
-//! | [`response`](Pattern::response) | one vector per chain, each as long as the chain | the state the flip-flop at position `p` of chain `k` holds after the capture edge |
+//! | [`inputs`](Pattern::inputs) | one bit per primary input other than the clock, in declaration order | the value on that input from the start of the load until the capture edge, over both edges of a launch-on-capture test |
+//! | [`outputs`](Pattern::outputs) | one bit per primary output, in declaration order | what that output shows once the capture inputs have settled, before the capture edge; under launch on capture, in frame 2, between the two edges |
+//! | [`response`](Pattern::response) | one vector per chain, each as long as the chain | the state the flip-flop at position `p` of chain `k` holds after the capture edge, the second one under launch on capture |
 //!
 //! - The clock is a primary input of the design and the bench drives it,
 //!   so it takes no bit in [`inputs`](Pattern::inputs).
@@ -45,6 +46,19 @@
 //! wrong length, or a pattern whose every expected bit is a don't care,
 //! which the bench could pass without comparing anything.
 //!
+//! # Launch on capture
+//!
+//! A transition test loads a state, clocks the design once to launch
+//! the change and once more to capture its effect.
+//! [`launch_on_capture`] builds such patterns from a batch of the
+//! [`TransitionSimulator`](crate::sim::TransitionSimulator). The bench
+//! puts the two edges 4 time steps apart, while the load and unload edges
+//! are 10 apart, as is the last load edge from the launch edge. A delay on
+//! one signal that is longer than 4 and shorter than 10 is thus missed at
+//! speed and by no edge of the shift: the bench shows the transition fault
+//! there. It is for the design or its fault injection to bring the delay;
+//! a design without delays passes as it does under one edge.
+//!
 //! # Unequal chain lengths
 //!
 //! Let `M` be the `shift_cycles` of the chain map and `L` the length of
@@ -71,13 +85,17 @@
 //!
 //! # Sampling points
 //!
-//! The clock rests at 0 and every rising edge lasts five time steps:
+//! The clock rests at 0. Every rising edge of the load, of a single
+//! capture and of the unload lasts five time steps:
 //!
 //! 1. **Load.** [`inputs`](Pattern::inputs) are driven, `scan_en` rises to
 //!    1, and `M` edges shift [`load`](Pattern::load) in.
 //! 2. **Capture.** `scan_en` falls to 0. Five time steps later
 //!    [`outputs`](Pattern::outputs) are compared; then one rising edge
-//!    captures.
+//!    captures. Under [`Capture::LaunchOnCapture`] the launch edge
+//!    rises five time steps after `scan_en` fell and lasts two; the
+//!    [`outputs`](Pattern::outputs) are compared one step after it fell,
+//!    and the capture edge rises one step later, 4 after the launch edge.
 //! 3. **Unload.** `scan_en` rises to 1 and [`response`](Pattern::response)
 //!    is compared cycle by cycle, with a rising edge between two cycles.
 //!
@@ -98,7 +116,7 @@
 //! replay` exits 0 either way.
 //!
 //! ```
-//! use dft_atpg::export::{Expect, Pattern, Testbench};
+//! use dft_atpg::export::{Capture, Expect, Pattern, Testbench};
 //! use dft_atpg::fault::GateKind;
 //! use dft_atpg::scan::{Clock, DesignBuilder, Reset};
 //!
@@ -117,6 +135,7 @@
 //! let stitched = design.stitch(1)?;
 //! let pattern = Pattern {
 //!     name: "set".to_owned(),
+//!     capture: Capture::Single,
 //!     load: vec![vec![true]],
 //!     inputs: vec![true],
 //!     outputs: vec![Expect::One],
@@ -131,8 +150,10 @@
 //! [`Stitched`]: crate::scan::Stitched
 //! [`scan`]: crate::scan
 
+mod launch;
 mod testbench;
 #[cfg(test)]
 mod tests;
 
-pub use testbench::{Expect, Pattern, PatternError, Testbench};
+pub use launch::{launch_on_capture, LaunchError};
+pub use testbench::{Capture, Expect, Pattern, PatternError, Testbench};
