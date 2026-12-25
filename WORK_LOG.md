@@ -10,6 +10,15 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-25
+
+- **PR #78**: simplify: use tests/common helpers in unit tests instead of nine private copies
+- **PR #77**: simplify: merge the wasm workbench's InputMeta/OutputMeta into one PortMeta
+- **PR #76**: simplify: remove the seed-skeleton test and the stale placeholder text from the dft-atpg crate
+- **Issue #73** (closed): simplify: use tests/common helpers in unit tests instead of eight private copies
+- **Issue #75** (closed): simplify: merge the identical InputMeta/OutputMeta types and their two JSON loops in the wasm workbench
+- **Issue #74** (closed): simplify: remove the seed-skeleton test and the stale placeholder text from the dft-atpg crate
+
 ### 2026-12-24
 
 - **PR #66**: simplify: hold the TestSet in the wasm workbench's AtpgArtifacts
