@@ -845,11 +845,14 @@ fn icarus_passes_a_bench_on_the_correct_responses() {
     if !have_icarus() {
         return;
     }
+    // Temporary CI negative control. Expect sum=1 on count, which produces 0.
+    let mut wrong = delta_patterns();
+    wrong[0] = with_output_flipped(&wrong[0], 0);
     let cases: [(&str, Stitched, Vec<Pattern>, &str); 3] = [
         (
             "delta",
             stitch(&delta(), 2),
-            delta_patterns(),
+            wrong,
             "pass: 3 patterns, 20 comparisons\n",
         ),
         (
