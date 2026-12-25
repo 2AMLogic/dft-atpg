@@ -1,6 +1,6 @@
 [package]
 name = "dft-atpg"
-description = "Clean-room MIT Rust scan-chain DRC/insertion, 64-way bit-parallel fault simulator, and PODEM/CDCL-SAT stuck-at and transition-delay ATPG engine. Placeholder release: no functionality yet."
+description = "Clean-room MIT Rust scan-chain DRC/insertion, 64-way bit-parallel fault simulator, and PODEM/CDCL-SAT stuck-at and transition-delay ATPG engine."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
