@@ -149,21 +149,24 @@ fn apply_header_value(
 pub fn run_workbench(stdin_payload: &str) -> String {
     match run_inner(stdin_payload) {
         Ok(json) => json,
-        Err((kind, message)) => {
-            let mut w = JsonWriter::new();
-            w.raw("{");
-            w.key("ok");
-            w.bool(false);
-            w.raw(",");
-            w.key("error_kind");
-            w.str(kind);
-            w.raw(",");
-            w.key("error");
-            w.str(&message);
-            w.raw("}");
-            w.finish()
-        }
+        Err((kind, message)) => error_json(kind, &message),
     }
+}
+
+/// The `{"ok":false,...}` response for a request that produced no report.
+pub fn error_json(kind: &str, message: &str) -> String {
+    let mut w = JsonWriter::new();
+    w.raw("{");
+    w.key("ok");
+    w.bool(false);
+    w.raw(",");
+    w.key("error_kind");
+    w.str(kind);
+    w.raw(",");
+    w.key("error");
+    w.str(message);
+    w.raw("}");
+    w.finish()
 }
 
 #[derive(Clone, Debug)]
@@ -470,6 +473,14 @@ fn good_output_tri(reports: &[BatchReport], pat_idx: usize, out_idx: usize) -> T
     let batch = &reports[pat_idx / 64];
     let lane = pat_idx % 64;
     batch.good_outputs[out_idx].lane(lane)
+}
+
+fn tri_char(tri: Tri) -> char {
+    match tri {
+        Tri::Zero => '0',
+        Tri::One => '1',
+        Tri::Unknown => 'X',
+    }
 }
 
 fn tri_to_expect(tri: Tri) -> Expect {
@@ -876,21 +887,20 @@ fn diagnostic_code(diag: &Diagnostic) -> &'static str {
     }
 }
 
-fn write_drc_failure_json(req: &Request, design: &Design, diagnostics: &Diagnostics) -> String {
-    let nl = design.netlist();
-    let mut w = JsonWriter::new();
+/// Opens a report object: every key up to and including `options`.
+fn write_head(w: &mut JsonWriter, req: &Request, module: &str, mode: &str, drc_failed: bool) {
     w.raw("{");
     w.key("ok");
     w.bool(true);
     w.raw(",");
     w.key("drc_failed");
-    w.bool(true);
+    w.bool(drc_failed);
     w.raw(",");
     w.key("module");
-    w.str(design.module());
+    w.str(module);
     w.raw(",");
     w.key("mode");
-    w.str("full_scan");
+    w.str(mode);
     w.raw(",");
     w.key("options");
     w.raw("{");
@@ -900,50 +910,97 @@ fn write_drc_failure_json(req: &Request, design: &Design, diagnostics: &Diagnost
     w.key("compact");
     w.bool(req.compact);
     w.raw("},");
+}
+
+/// Scalar keys of the `scan_drc` object.
+struct ScanDrc<'a> {
+    applicable: bool,
+    status: &'a str,
+    requested_chains: usize,
+    clock_net: Option<&'a str>,
+    shift_cycles: usize,
+    total_violations: usize,
+    truncated_violations: usize,
+}
+
+/// Writes the `scan_drc` member; the closures write its two array values.
+fn write_scan_drc(
+    w: &mut JsonWriter,
+    drc: ScanDrc<'_>,
+    diagnostics: impl FnOnce(&mut JsonWriter),
+    chains: impl FnOnce(&mut JsonWriter),
+) {
+    w.key("scan_drc");
+    w.raw("{");
+    w.key("applicable");
+    w.bool(drc.applicable);
+    w.raw(",");
+    w.key("status");
+    w.str(drc.status);
+    w.raw(",");
+    w.key("requested_chains");
+    w.usize(drc.requested_chains);
+    w.raw(",");
+    w.key("clock_net");
+    match drc.clock_net {
+        Some(net) => w.str(net),
+        None => w.null(),
+    }
+    w.raw(",");
+    w.key("shift_cycles");
+    w.usize(drc.shift_cycles);
+    w.raw(",");
+    w.key("total_violations");
+    w.usize(drc.total_violations);
+    w.raw(",");
+    w.key("truncated_violations");
+    w.usize(drc.truncated_violations);
+    w.raw(",");
+    w.key("diagnostics");
+    diagnostics(w);
+    w.raw(",");
+    w.key("chains");
+    chains(w);
+    w.raw("},");
+}
+
+fn write_drc_failure_json(req: &Request, design: &Design, diagnostics: &Diagnostics) -> String {
+    let nl = design.netlist();
+    let mut w = JsonWriter::new();
+    write_head(&mut w, req, design.module(), "full_scan", true);
 
     write_netlist_stats(&mut w, nl, design.flip_flops().len());
     w.raw(",");
 
-    w.key("scan_drc");
-    w.raw("{");
-    w.key("applicable");
-    w.bool(true);
-    w.raw(",");
-    w.key("status");
-    w.str("FAIL");
-    w.raw(",");
-    w.key("requested_chains");
-    w.usize(req.scan_chains);
-    w.raw(",");
-    w.key("clock_net");
-    w.null();
-    w.raw(",");
-    w.key("shift_cycles");
-    w.usize(0);
-    w.raw(",");
-    w.key("total_violations");
-    w.usize(diagnostics.total());
-    w.raw(",");
-    w.key("truncated_violations");
-    w.usize(diagnostics.truncated());
-    w.raw(",");
-    w.key("diagnostics");
-    w.raw("[");
-    for (idx, d) in diagnostics.reported().iter().enumerate() {
-        if idx > 0 {
-            w.raw(",");
-        }
-        w.raw("{");
-        w.key("code");
-        w.str(diagnostic_code(d));
-        w.raw(",");
-        w.key("message");
-        w.str(&d.to_string());
-        w.raw("}");
-    }
-    w.raw("],");
-    w.key("chains");
-    w.raw("[]},");
+    write_scan_drc(
+        &mut w,
+        ScanDrc {
+            applicable: true,
+            status: "FAIL",
+            requested_chains: req.scan_chains,
+            clock_net: None,
+            shift_cycles: 0,
+            total_violations: diagnostics.total(),
+            truncated_violations: diagnostics.truncated(),
+        },
+        |w| {
+            w.raw("[");
+            for (idx, d) in diagnostics.reported().iter().enumerate() {
+                if idx > 0 {
+                    w.raw(",");
+                }
+                w.raw("{");
+                w.key("code");
+                w.str(diagnostic_code(d));
+                w.raw(",");
+                w.key("message");
+                w.str(&d.to_string());
+                w.raw("}");
+            }
+            w.raw("]");
+        },
+        |w| w.raw("[]"),
+    );
 
     w.key("summary");
     w.null();
@@ -992,129 +1049,86 @@ fn write_success_json(
     testbench_verilog: &str,
 ) -> String {
     let mut w = JsonWriter::new();
-    w.raw("{");
-    w.key("ok");
-    w.bool(true);
-    w.raw(",");
-    w.key("drc_failed");
-    w.bool(false);
-    w.raw(",");
-    w.key("module");
-    w.str(module);
-    w.raw(",");
-    w.key("mode");
-    w.str(mode);
-    w.raw(",");
-    w.key("options");
-    w.raw("{");
-    w.key("scan_chains");
-    w.usize(req.scan_chains);
-    w.raw(",");
-    w.key("compact");
-    w.bool(req.compact);
-    w.raw("},");
+    write_head(&mut w, req, module, mode, false);
 
     write_netlist_stats(&mut w, netlist, netlist.num_scan_cells());
     w.raw(",");
 
     // Scan DRC & balanced chain map
-    w.key("scan_drc");
-    w.raw("{");
     if let Some(st) = stitched {
         let st_design = st.design();
         let st_nl = st_design.netlist();
         let clk_name = st_nl.net_name(st_design.flip_flop(ScanCellId(0)).clock().net);
         let cmap = st.chain_map();
-        w.key("applicable");
-        w.bool(true);
-        w.raw(",");
-        w.key("status");
-        w.str("PASS");
-        w.raw(",");
-        w.key("requested_chains");
-        w.usize(cmap.num_chains());
-        w.raw(",");
-        w.key("clock_net");
-        w.str(clk_name);
-        w.raw(",");
-        w.key("shift_cycles");
-        w.usize(cmap.shift_cycles());
-        w.raw(",");
-        w.key("total_violations");
-        w.usize(0);
-        w.raw(",");
-        w.key("truncated_violations");
-        w.usize(0);
-        w.raw(",");
-        w.key("diagnostics");
-        w.raw("[],");
-        w.key("chains");
-        w.raw("[");
-        for (c_idx, chain) in cmap.chains().iter().enumerate() {
-            if c_idx > 0 {
-                w.raw(",");
-            }
-            w.raw("{");
-            w.key("index");
-            w.usize(chain.index());
-            w.raw(",");
-            w.key("scan_in");
-            w.str(&format!("scan_in[{}]", chain.index()));
-            w.raw(",");
-            w.key("scan_out");
-            w.str(&format!("scan_out[{}]", chain.index()));
-            w.raw(",");
-            w.key("length");
-            w.usize(chain.length());
-            w.raw(",");
-            w.key("flops");
-            w.raw("[");
-            for (f_idx, &cell) in chain.flip_flops().iter().enumerate() {
-                if f_idx > 0 {
+        write_scan_drc(
+            &mut w,
+            ScanDrc {
+                applicable: true,
+                status: "PASS",
+                requested_chains: cmap.num_chains(),
+                clock_net: Some(clk_name),
+                shift_cycles: cmap.shift_cycles(),
+                total_violations: 0,
+                truncated_violations: 0,
+            },
+            |w| w.raw("[]"),
+            |w| {
+                w.raw("[");
+                for (c_idx, chain) in cmap.chains().iter().enumerate() {
+                    if c_idx > 0 {
+                        w.raw(",");
+                    }
+                    w.raw("{");
+                    w.key("index");
+                    w.usize(chain.index());
                     w.raw(",");
-                }
-                w.str(st_design.flip_flop(cell).name());
-            }
-            w.raw("],");
-            w.key("q_nets");
-            w.raw("[");
-            for (f_idx, &cell) in chain.flip_flops().iter().enumerate() {
-                if f_idx > 0 {
+                    w.key("scan_in");
+                    w.str(&format!("scan_in[{}]", chain.index()));
                     w.raw(",");
+                    w.key("scan_out");
+                    w.str(&format!("scan_out[{}]", chain.index()));
+                    w.raw(",");
+                    w.key("length");
+                    w.usize(chain.length());
+                    w.raw(",");
+                    w.key("flops");
+                    w.raw("[");
+                    for (f_idx, &cell) in chain.flip_flops().iter().enumerate() {
+                        if f_idx > 0 {
+                            w.raw(",");
+                        }
+                        w.str(st_design.flip_flop(cell).name());
+                    }
+                    w.raw("],");
+                    w.key("q_nets");
+                    w.raw("[");
+                    for (f_idx, &cell) in chain.flip_flops().iter().enumerate() {
+                        if f_idx > 0 {
+                            w.raw(",");
+                        }
+                        w.str(st_nl.net_name(st_nl.scan_cell(cell).q));
+                    }
+                    w.raw("]}");
                 }
-                w.str(st_nl.net_name(st_nl.scan_cell(cell).q));
-            }
-            w.raw("]}");
-        }
-        w.raw("]");
+                w.raw("]");
+            },
+        );
     } else {
-        w.key("applicable");
-        w.bool(false);
-        w.raw(",");
-        w.key("status");
-        w.str("SKIPPED_COMBINATIONAL");
-        w.raw(",");
-        w.key("requested_chains");
-        w.usize(req.scan_chains);
-        w.raw(",");
-        w.key("clock_net");
-        w.null();
-        w.raw(",");
-        w.key("shift_cycles");
-        w.usize(0);
-        w.raw(",");
-        w.key("total_violations");
-        w.usize(0);
-        w.raw(",");
-        w.key("truncated_violations");
-        w.usize(0);
-        w.raw(",");
-        w.key("diagnostics");
-        w.raw("[],");
-        w.key("chains");
-        w.raw("[]");
+        write_scan_drc(
+            &mut w,
+            ScanDrc {
+                applicable: false,
+                status: "SKIPPED_COMBINATIONAL",
+                requested_chains: req.scan_chains,
+                clock_net: None,
+                shift_cycles: 0,
+                total_violations: 0,
+                truncated_violations: 0,
+            },
+            |w| w.raw("[]"),
+            |w| w.raw("[]"),
+        );
     }
-    w.raw("},");
 
     // Summary
     let test_set = &artifacts.test_set;
@@ -1189,23 +1203,9 @@ fn write_success_json(
         if p_idx > 0 {
             w.raw(",");
         }
-        let bits: String = pat
-            .values()
-            .iter()
-            .map(|&v| match v {
-                Tri::Zero => '0',
-                Tri::One => '1',
-                Tri::Unknown => 'X',
-            })
-            .collect();
+        let bits: String = pat.values().iter().map(|&v| tri_char(v)).collect();
         let outs: String = (0..num_outputs)
-            .map(
-                |o| match good_output_tri(&artifacts.batch_reports, p_idx, o) {
-                    Tri::Zero => '0',
-                    Tri::One => '1',
-                    Tri::Unknown => 'X',
-                },
-            )
+            .map(|o| tri_char(good_output_tri(&artifacts.batch_reports, p_idx, o)))
             .collect();
         let newly = artifacts.newly_detected_per_pattern[p_idx];
         cumulative += newly;
