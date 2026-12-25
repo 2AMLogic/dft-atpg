@@ -33,6 +33,19 @@ impl Expect {
     }
 }
 
+/// The functional clock edges a [`Pattern`] has between its load and its
+/// unload.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Capture {
+    /// One edge, which captures: the form of a stuck-at test.
+    #[default]
+    Single,
+    /// Two edges, the first of which launches a transition and the second
+    /// captures its effect, with the primary inputs held over both: the
+    /// form of a launch-on-capture transition test.
+    LaunchOnCapture,
+}
+
 /// One scan test: a state to load, the primary inputs to capture with and
 /// the responses expected of the design. The lengths are those of the
 /// [input contract](super#the-pattern-input-contract).
@@ -40,6 +53,8 @@ impl Expect {
 pub struct Pattern {
     /// The name the bench reports the pattern by.
     pub name: String,
+    /// How many functional edges follow the load.
+    pub capture: Capture,
     /// The state loaded, one vector per chain in the order of the chain
     /// map: `load[k][p]` is the bit the flip-flop at position `p` of chain
     /// `k` holds once the load is over.
@@ -47,8 +62,8 @@ pub struct Pattern {
     /// The capture inputs, one bit per primary input other than the clock,
     /// in the order the design declares them.
     pub inputs: Vec<bool>,
-    /// What every primary output shows before the capture edge, in the
-    /// order the design declares them.
+    /// What every primary output shows before the capture edge, the last
+    /// functional edge, in the order the design declares them.
     pub outputs: Vec<Expect>,
     /// The state captured, one vector per chain in the order of the chain
     /// map: `response[k][p]` is what the flip-flop at position `p` of chain
@@ -501,12 +516,25 @@ impl<'a> Testbench<'a> {
             line(out, format_args!("    {pulse};\n"));
         }
 
-        line(
-            out,
-            format_args!("    // Capture with scan disabled.\n    {scan_en} = 1'b0;\n"),
-        );
-        if !pattern.outputs.is_empty() {
-            out.push_str("    #5;\n");
+        match pattern.capture {
+            Capture::Single => {
+                line(
+                    out,
+                    format_args!("    // Capture with scan disabled.\n    {scan_en} = 1'b0;\n"),
+                );
+                if !pattern.outputs.is_empty() {
+                    out.push_str("    #5;\n");
+                }
+            }
+            Capture::LaunchOnCapture => {
+                let clocked = self.source(stitched, clock(stitched));
+                line(
+                    out,
+                    format_args!(
+                        "    // Launch with scan disabled.\n    {scan_en} = 1'b0;\n    #5;\n    {clocked} = 1'b1;\n    #2;\n    {clocked} = 1'b0;\n    // Frame 2, compared before the capture edge.\n    #1;\n"
+                    ),
+                );
+            }
         }
         let outputs = stitched.original_outputs();
         for (net, &expected) in outputs.iter().zip(&pattern.outputs) {
@@ -519,7 +547,19 @@ impl<'a> Testbench<'a> {
                 expected,
             );
         }
-        line(out, format_args!("    {pulse};\n"));
+        match pattern.capture {
+            Capture::Single => line(out, format_args!("    {pulse};\n")),
+            Capture::LaunchOnCapture => {
+                // At speed: this edge is 4 time units after the launch.
+                let clocked = self.source(stitched, clock(stitched));
+                line(
+                    out,
+                    format_args!(
+                        "    #1;\n    {clocked} = 1'b1;\n    #5;\n    {clocked} = 1'b0;\n"
+                    ),
+                );
+            }
+        }
 
         line(
             out,
