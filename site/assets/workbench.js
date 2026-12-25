@@ -931,28 +931,11 @@ function activeCodeContent() {
     };
   }
 
-  let jsonText = resp.chain_map_json || "";
-  if (!jsonText && resp.summary) {
-    jsonText = JSON.stringify(
-      {
-        schema: "dft-atpg/atpg-coverage/1",
-        module: resp.module,
-        mode: resp.mode,
-        total_faults: resp.summary.total_faults,
-        collapsed_faults: resp.summary.collapsed_faults,
-        detected: resp.summary.detected,
-        redundant: resp.summary.redundant,
-        aborted: resp.summary.aborted,
-        fault_coverage_pct: Number(resp.summary.fault_coverage_pct.toFixed(4)),
-        test_efficiency_pct: Number(resp.summary.test_efficiency_pct.toFixed(4)),
-        pattern_count: resp.summary.pattern_count
-      },
-      null,
-      2
-    );
-  } else if (!jsonText) {
-    jsonText = JSON.stringify({ module: resp.module, scan_drc: resp.scan_drc }, null, 2);
-  }
+  // A scan DRC failure has no test set, and so neither report.
+  const jsonText =
+    resp.chain_map_json ||
+    resp.coverage_json ||
+    JSON.stringify({ module: resp.module, scan_drc: resp.scan_drc }, null, 2);
   return {
     filename: resp.chain_map_json ? `${mod}_chains.json` : `${mod}_coverage.json`,
     meta: resp.chain_map_json

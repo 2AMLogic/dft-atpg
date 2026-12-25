@@ -1312,6 +1312,9 @@ fn write_success_json(
     w.key("chain_map_json");
     w.str(chain_map_json);
     w.raw(",");
+    w.key("coverage_json");
+    w.str(&artifacts.test_set.coverage_json());
+    w.raw(",");
     w.key("testbench_verilog");
     w.str(testbench_verilog);
     w.raw("}");
@@ -1804,6 +1807,12 @@ endmodule
         let nl_v = render_combinational_verilog(&module, &netlist);
         let tb_v = render_combinational_testbench(&module, &netlist, &compacted);
         verify_icarus_replay(&nl_v, &tb_v);
+
+        let json = run_workbench(&payload(1, true, PRESET_PRIORITY_ARBITER));
+        assert!(
+            json.contains(r#""coverage_json":"{\n  \"schema\": \"dft-atpg/atpg-coverage/1\","#),
+            "{json}"
+        );
     }
 
     #[test]
