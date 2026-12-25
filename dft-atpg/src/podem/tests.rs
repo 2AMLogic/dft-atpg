@@ -23,13 +23,8 @@
 //! under `tests/`.
 
 use super::*;
+use crate::common::*;
 use crate::fault::{Arity, NetlistBuilder};
-
-// The file the integration tests declare as `mod common;`. Its
-// `dft_atpg::` paths resolve through the `extern crate self` in `lib.rs`.
-#[path = "../../tests/common/mod.rs"]
-mod common;
-use common::*;
 
 /// The gate that drives the net called `name`.
 fn driver(netlist: &Netlist, name: &str) -> GateId {

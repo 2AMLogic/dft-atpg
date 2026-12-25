@@ -2,6 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
+use crate::common::{gate, input};
 use crate::fault::{GateKind, NetlistBuilder};
 
 // Provenance: original construction. y = a AND b, with independent inputs.
@@ -43,18 +44,6 @@ fn two_input_and_has_four_equivalence_classes_and_three_targets() {
             inferred_raw_detections: 4,
         }
     );
-}
-
-fn input(builder: &mut NetlistBuilder, name: &str) -> NetId {
-    let net = builder.net(name);
-    builder.add_primary_input(net);
-    net
-}
-
-fn gate(builder: &mut NetlistBuilder, name: &str, kind: GateKind, inputs: &[NetId]) -> NetId {
-    let net = builder.net(name);
-    builder.add_gate(kind, net, inputs);
-    net
 }
 
 // Independent scalar injection. Each stem is forced when its driver writes
