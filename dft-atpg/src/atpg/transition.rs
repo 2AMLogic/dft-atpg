@@ -54,7 +54,7 @@ use std::slice;
 
 use super::compaction::{compact_transitions, Cubes, Fill};
 use super::report::{line, percentage};
-use super::{Aborted, Atpg, Outcome, Statistics, TwoFrame};
+use super::{Aborted, Atpg, Counters, Outcome, Statistics, TwoFrame};
 use crate::fault::{transition_faults, Netlist, TransitionFault};
 use crate::podem;
 use crate::sat;
@@ -273,9 +273,11 @@ impl<'a> TransitionFlow<'a> {
             patterns,
             statuses,
             summary,
-            targets,
-            cubes: cube_count,
-            generator: self.atpg.statistics(),
+            counters: Counters {
+                targets,
+                cubes: cube_count,
+                generator: self.atpg.statistics(),
+            },
         }
     }
 }
@@ -287,9 +289,7 @@ pub struct TransitionTestSet {
     patterns: Vec<Pattern>,
     statuses: Vec<TransitionStatus>,
     summary: TransitionSummary,
-    targets: usize,
-    cubes: usize,
-    generator: Statistics,
+    counters: Counters,
 }
 
 impl TransitionTestSet {
@@ -316,19 +316,9 @@ impl TransitionTestSet {
         self.summary
     }
 
-    /// Returns how many faults the generator was asked about.
-    pub fn targets(&self) -> usize {
-        self.targets
-    }
-
-    /// Returns the number of test cubes before compaction.
-    pub fn cubes(&self) -> usize {
-        self.cubes
-    }
-
-    /// Returns the SAT fallback counters over the targets.
-    pub fn generator_statistics(&self) -> Statistics {
-        self.generator
+    /// Returns the counters of the run.
+    pub fn counters(&self) -> Counters {
+        self.counters
     }
 
     /// Returns the report as JSON, as [`TransitionSummary::json`] writes
