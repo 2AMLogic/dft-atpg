@@ -12,6 +12,16 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-25
 
+- **PR #89**: simplify: keep one seeded generator and one random_patterns helper in tests/common
+- **PR #87**: atpg: generate launch-on-capture transition tests with PODEM and the SAT fallback
+- **PR #84**: simplify: write the wasm workbench's flip-flop pin errors once each
+- **PR #86**: simplify: write each repeated JSON shape in the wasm workbench once
+- **PR #83**: Replay launch-on-capture transition tests in a testbench checked by Icarus (#68)
+- **Issue #85** (closed): simplify: keep one seeded random generator and one random_patterns helper in tests/common
+- **Issue #67** (closed): Generate launch-on-capture transition tests with PODEM and the SAT fallback
+- **Issue #81** (closed): simplify: write the wasm workbench's flip-flop pin errors once each
+- **Issue #80** (closed): simplify: write each repeated JSON shape in the wasm workbench once
+- **Issue #68** (closed): Replay launch-on-capture transition tests in a Verilog testbench checked by Icarus
 - **PR #78**: simplify: use tests/common helpers in unit tests instead of nine private copies
 - **PR #77**: simplify: merge the wasm workbench's InputMeta/OutputMeta into one PortMeta
 - **PR #76**: simplify: remove the seed-skeleton test and the stale placeholder text from the dft-atpg crate
