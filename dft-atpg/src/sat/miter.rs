@@ -490,6 +490,7 @@ fn constant(value: bool) -> Lit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::{build, gate, input, net};
     use crate::fault::NetlistBuilder;
     use crate::sat::{Limits, Outcome, Solver};
 
@@ -499,26 +500,6 @@ mod tests {
 
     fn neg(index: u32) -> Lit {
         Lit::negative(Var(index))
-    }
-
-    fn input(builder: &mut NetlistBuilder, name: &str) -> NetId {
-        let net = builder.net(name);
-        builder.add_primary_input(net);
-        net
-    }
-
-    fn gate(builder: &mut NetlistBuilder, name: &str, kind: GateKind, inputs: &[NetId]) -> NetId {
-        let net = builder.net(name);
-        builder.add_gate(kind, net, inputs);
-        net
-    }
-
-    fn build(builder: NetlistBuilder) -> Netlist {
-        builder.build().expect("a valid netlist")
-    }
-
-    fn net(netlist: &Netlist, name: &str) -> NetId {
-        netlist.net_id(name).expect("a named net")
     }
 
     /// `y = NOT a`, observed.
