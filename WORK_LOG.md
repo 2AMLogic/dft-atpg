@@ -10,8 +10,21 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-26
+
+- **PR #104**: test(sat): reuse the shared netlist helpers in the miter unit tests
+- **PR #103**: test: require pinned Icarus and Yosys oracle runs in CI
+- **Issue #102** (closed): Reuse shared netlist helpers in SAT miter unit tests
+- **Issue #71** (closed): Run the Icarus and Yosys oracle tests in CI, and fail there when a tool is missing
+
 ### 2026-12-25
 
+- **PR #101**: diagnosis: rank stuck-at fault classes from the failures a tester saw (#69)
+- **PR #100**: simplify: drop unread outputs fields from the wasm workbench report
+- **PR #98**: simplify: remove unreachable "top" module fallback and GroupedPort::escaped (#79)
+- **Issue #69** (closed): Rank candidate stuck-at faults from the failing responses of a scan test
+- **Issue #99** (closed): simplify: drop the unread outputs fields from the wasm workbench report and the port metadata built for them
+- **Issue #79** (closed): simplify: remove the unreachable "top" module fallback and the redundant GroupedPort::escaped field in the wasm workbench
 - **PR #95**: atpg: return Counters from TransitionTestSet instead of three uncalled accessors
 - **PR #96**: simplify: show the core's coverage report in the wasm workbench (#88)
 - **PR #94**: simplify: share the design-building helpers of the export and scan unit tests through test_support
