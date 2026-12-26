@@ -7,7 +7,7 @@
 //! literals (the scan test of one pattern, the lines a fault replaces, the
 //! faults that must be detected and the one that has no test) are worked by
 //! hand in the comments beside them.
-//! Oracle: Icarus Verilog 13.0, run as an external black-box binary, with
+//! Oracle: Icarus Verilog 12.0, run as an external black-box binary, with
 //! `iverilog -o replay.vvp design.v bench.v` and `vvp -N replay.vvp`. The
 //! replay exits 0 where the bench finished and 1 where it stopped on a
 //! mismatch. What Icarus writes is read back and deleted; none of it is
@@ -78,8 +78,9 @@
 //!
 //! # When it runs
 //!
-//! Whenever `iverilog` and `vvp` are both on `PATH`. When either is
-//! absent the tests that need them pass without a replay, after one line
+//! Whenever `iverilog` and `vvp` are both on `PATH`. With
+//! `DFT_ATPG_REQUIRE_ORACLES` set, either missing binary fails the test.
+//! Otherwise the tests that need it pass without a replay, after one line
 //! on standard error that says which binary is missing. That line and the
 //! counts of the run are written past the capture of the test harness, so
 //! the output of `cargo test` shows whether the oracle ran.

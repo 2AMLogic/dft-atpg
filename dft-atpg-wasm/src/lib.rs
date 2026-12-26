@@ -1400,9 +1400,12 @@ fn gate_pin_name(kind: GateKind, position: usize) -> String {
 }
 
 #[cfg(test)]
+#[path = "../../dft-atpg/tests/common/oracle.rs"]
+mod oracle;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::ErrorKind;
     use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1585,19 +1588,12 @@ endmodule
 
     static SIM_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-    fn have_icarus() -> bool {
-        for bin in ["iverilog", "vvp"] {
-            match Command::new(bin).arg("-V").output() {
-                Ok(_) => {}
-                Err(e) if e.kind() == ErrorKind::NotFound => return false,
-                Err(e) => panic!("failed running {bin}: {e}"),
-            }
-        }
-        true
-    }
-
+    /// Oracle: Icarus Verilog 12.0, run as an external black-box binary with
+    /// `iverilog -o sim.vvp design.v bench.v` and `vvp -N sim.vvp`.
+    /// A missing binary skips the replay unless `DFT_ATPG_REQUIRE_ORACLES` is set.
     fn verify_icarus_replay(netlist_v: &str, bench_v: &str) {
-        if !have_icarus() {
+        if !oracle::available("iverilog") || !oracle::available("vvp") {
+            println!("skipping: Icarus replay requires iverilog and vvp on PATH");
             return;
         }
         let dir = std::env::temp_dir().join(format!(

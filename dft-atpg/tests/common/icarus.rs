@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::File;
-use std::io::{ErrorKind, Write as _};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,6 +22,9 @@ use dft_atpg::fault::{
     Driver, FaultSite, GateId, GateKind, Netlist, PinId, ScanCellId, Sink, StuckAtFault,
 };
 use dft_atpg::scan::{Design, Stitched};
+
+#[path = "oracle.rs"]
+mod oracle;
 
 /// How long one `iverilog` or `vvp` process may run before the test gives
 /// up on it. The bound is there to stop a process that hangs, not to time
@@ -418,15 +421,11 @@ pub fn have_icarus() -> bool {
     static FOUND: OnceLock<bool> = OnceLock::new();
     *FOUND.get_or_init(|| {
         for binary in [ICARUS.compiler, ICARUS.runtime] {
-            match Command::new(binary).arg("-V").stdin(Stdio::null()).output() {
-                Ok(_) => {}
-                Err(error) if error.kind() == ErrorKind::NotFound => {
-                    announce(&format!(
-                        "icarus oracle: skipped, `{binary}` is not on PATH"
-                    ));
-                    return false;
-                }
-                Err(error) => panic!("cannot run `{binary}`: {error}"),
+            if !oracle::available(binary) {
+                announce(&format!(
+                    "icarus oracle: skipped, `{binary}` is not on PATH"
+                ));
+                return false;
             }
         }
         true

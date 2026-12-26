@@ -7,11 +7,11 @@
 //! gate by the definition documented on [`GateKind`] in topological order
 //! with the state set directly and never shifts a chain. A test that runs a
 //! bench uses `iverilog` and `vvp` as external black-box binaries.
-//! Oracle: Icarus Verilog 13.0, run as an external black-box binary, with
+//! Oracle: Icarus Verilog 12.0, run as an external black-box binary, with
 //! `iverilog -o sim.vvp design.v bench.v` and `vvp -N sim.vvp`: the replay
 //! exits 1 where the bench stopped and 0 where it finished.
+//! A missing binary skips the replay unless `DFT_ATPG_REQUIRE_ORACLES` is set.
 
-use std::io::ErrorKind;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -21,6 +21,9 @@ use crate::scan::{Clock, Design, DesignBuilder, Reset, Stitched, SCAN_EN, SCAN_I
 use crate::test_support::{build, chain_names, evaluate_combinational, inputs, nets, stitch, Bits};
 
 use Expect::{DontCare, One, Zero};
+
+#[path = "../../tests/common/oracle.rs"]
+mod oracle;
 
 /// A two-valued model of a stitched design with scan disabled. The state of
 /// every flip-flop is set directly and [`respond`](Model::respond) evaluates
@@ -355,13 +358,9 @@ static REPLAYS: AtomicUsize = AtomicUsize::new(0);
 /// `PATH`.
 fn have_icarus() -> bool {
     for binary in ["iverilog", "vvp"] {
-        match Command::new(binary).arg("-V").output() {
-            Ok(_) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                println!("skipping: `{binary}` is not on PATH, so the bench cannot be replayed");
-                return false;
-            }
-            Err(error) => panic!("cannot run `{binary}`: {error}"),
+        if !oracle::available(binary) {
+            println!("skipping: `{binary}` is not on PATH, so the bench cannot be replayed");
+            return false;
         }
     }
     true

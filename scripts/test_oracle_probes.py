@@ -1,0 +1,76 @@
+"""Check the real oracle tests with one executable missing at a time."""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+# One test from each binary that can skip a live comparison.
+ICARUS = ("iverilog", "vvp")
+CASES = {
+    "dft_atpg": (
+        "export::tests::icarus_passes_a_bench_on_the_correct_responses",
+        ICARUS,
+    ),
+    "dft_atpg_wasm": (
+        "tests::keyword_named_net_is_emitted_as_an_escaped_identifier",
+        ICARUS,
+    ),
+    "icarus_stuck_at_oracle": ("icarus_passes_a_mutant_that_has_no_test", ICARUS),
+    "icarus_transition_oracle": (
+        "icarus_fails_the_comparison_with_one_functional_edge",
+        ICARUS,
+    ),
+    "yosys_mapped_verilog": ("yosys_maps_a_mux", ("yosys",)),
+}
+
+
+def build_tests():
+    # Compile with the normal PATH. Only the test process sees the reduced PATH.
+    build = subprocess.check_output(
+        ["cargo", "test", "--workspace", "--lib", "--no-run", "--message-format=json"]
+        + ["--test", "icarus_*", "--test", "yosys_*"]
+    )
+    return {
+        item["target"]["name"]: item["executable"]
+        for item in map(json.loads, build.splitlines())
+        if item.get("executable") and item["profile"]["test"]
+    }
+
+
+def check_probe(binary, test, tools, missing):
+    with tempfile.TemporaryDirectory() as directory:
+        for tool in tools:
+            if tool != missing:
+                executable = shutil.which(tool)
+                if not executable:
+                    raise SystemExit(f"Put {tool} on PATH before running these checks")
+                Path(directory, tool).symlink_to(Path(executable).resolve())
+        command = [binary, "--exact", test]
+        env = dict(os.environ, PATH=directory, DFT_ATPG_REQUIRE_ORACLES="1")
+        result = subprocess.run(
+            command,
+            env=env,
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        expected = f"required oracle `{missing}`"
+        if result.returncode == 0 or expected not in result.stdout:
+            raise SystemExit(
+                f"{test} did not fail for missing {missing}\n{result.stdout}"
+            )
+
+        del env["DFT_ATPG_REQUIRE_ORACLES"]
+        subprocess.check_output(command, env=env, stderr=subprocess.STDOUT)
+        print(f"{test} without {missing} failed in strict mode and passed locally")
+
+
+if __name__ == "__main__":
+    binaries = build_tests()
+    for target, (test, tools) in CASES.items():
+        for missing in tools:
+            check_probe(binaries[target], test, tools, missing)
