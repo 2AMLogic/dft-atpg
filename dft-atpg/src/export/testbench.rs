@@ -668,7 +668,7 @@ impl<'a> Testbench<'a> {
 /// Returns every bit expected of `pattern`, in the order the bench
 /// compares them: its outputs, then its scan response, chain by chain and
 /// position by position.
-fn expected_bits(pattern: &Pattern) -> impl Iterator<Item = Expect> + '_ {
+pub(super) fn expected_bits(pattern: &Pattern) -> impl Iterator<Item = Expect> + '_ {
     pattern
         .outputs
         .iter()
@@ -713,12 +713,12 @@ fn on_one_line(text: &str) -> String {
 ///
 /// Panics if the design has no flip-flop, which the scan design-rule check
 /// does not let a stitched design have.
-fn clock(stitched: &Stitched) -> NetId {
+pub(super) fn clock(stitched: &Stitched) -> NetId {
     stitched.design().flip_flop(ScanCellId(0)).clock().net
 }
 
 /// Returns the primary inputs other than the clock, in declaration order.
-fn capture_inputs(stitched: &Stitched) -> Vec<NetId> {
+pub(super) fn capture_inputs(stitched: &Stitched) -> Vec<NetId> {
     let clock = clock(stitched);
     stitched
         .original_inputs()
@@ -772,7 +772,7 @@ fn ports(stitched: &Stitched) -> Vec<&str> {
 
 /// Checks that `vectors`, the `field` of the pattern `pattern` called
 /// `name`, has one vector per chain, each as long as its chain.
-fn check_vectors<E>(
+pub(super) fn check_vectors<E>(
     field: &'static str,
     vectors: &[Vec<E>],
     map: &ChainMap,

@@ -6,6 +6,10 @@
 //! every pattern passed. The patterns come from the caller: the emitter
 //! runs none of them itself.
 //!
+//! [`Stil`] writes the same list of [`Pattern`]s as one IEEE 1450 STIL
+//! document, for a tester or another tool. Its module documentation holds
+//! the subset it writes, its timing and the errors it returns.
+//!
 //! # The pattern input contract
 //!
 //! A [`Pattern`] is one scan test. Every position below is a position in
@@ -151,9 +155,11 @@
 //! [`scan`]: crate::scan
 
 mod launch;
+mod stil;
 mod testbench;
 #[cfg(test)]
 mod tests;
 
 pub use launch::{launch_on_capture, LaunchError};
+pub use stil::{Stil, StilError};
 pub use testbench::{Capture, Expect, Pattern, PatternError, Testbench};
