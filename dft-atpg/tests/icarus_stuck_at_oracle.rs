@@ -320,6 +320,7 @@ fn scan_tests(design: &Design, stitched: &Stitched, patterns: &[Pattern]) -> Vec
                             .collect()
                     })
                     .collect(),
+                pushed_out: Vec::new(),
                 inputs: netlist
                     .primary_inputs()
                     .iter()
@@ -455,6 +456,7 @@ fn a_pattern_becomes_a_scan_test_placed_by_flip_flop_name() {
             capture: Capture::Single,
             // Chain 0 is alpha, mid and chain 1 is zeta: qa, qm and qz.
             load: vec![vec![false, true], vec![false]],
+            pushed_out: Vec::new(),
             // a and b.
             inputs: vec![true, true],
             // y and w.

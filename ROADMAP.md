@@ -52,8 +52,11 @@ the SAT fallback on a two-frame netlist that has one free input per chain
 stuck-at fault diagnosis from a failing-response log
 ([`dft-atpg/src/diagnosis/mod.rs`](dft-atpg/src/diagnosis/mod.rs)): every
 fault equivalence class is simulated against the failures a tester saw and
-ranked. Launch-on-shift testbench export, slack weighting and transition
-fault collapsing have no issue yet.
+ranked. #113 exports launch-on-shift tests as self-checking Verilog
+benches from a batch of `LaunchOnShiftSimulator`
+([`dft-atpg/src/export/launch.rs`](dft-atpg/src/export/launch.rs)),
+replayed against Icarus Verilog. Slack weighting and transition fault
+collapsing have no issue yet.
 
 ## Now
 
@@ -100,9 +103,10 @@ Then milestone 2 (#2), stuck-at ATPG:
     simulation on a fixture.
   - Milestone 4, started by #53 (transition faults and launch-on-capture
     two-frame fault simulation), #67 (launch-on-capture test generation),
-    #72 (launch-on-shift simulation) and #106 (launch-on-shift test
-    generation): launch-on-shift testbench export, with optional `chronos`
-    slack-weighted small-delay prioritisation.
+    #72 (launch-on-shift simulation), #106 (launch-on-shift test
+    generation) and #113 (launch-on-shift testbench export): optional
+    `chronos` slack-weighted small-delay prioritisation, and launch on
+    shift in the STIL writer, which refuses it.
   - Milestone 5's IEEE 1450 STIL export, parallel-load scan testbenches, the
     `iapyx` oracle run, and the rest of the fault dictionary / backtrace
     diagnosis: #69 ranks stuck-at classes from a failure log, and a stored

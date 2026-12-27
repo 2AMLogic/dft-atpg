@@ -507,6 +507,7 @@ fn build_scan_testbench(
             name: format!("p{p_idx}"),
             capture: Capture::Single,
             load,
+            pushed_out: Vec::new(),
             inputs,
             outputs,
             response,

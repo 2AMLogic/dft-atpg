@@ -17,10 +17,11 @@
 //!
 //! | Member | Length | An entry is |
 //! |---|---|---|
-//! | [`capture`](Pattern::capture) | one [`Capture`] | how many functional edges lie between the load and the unload: one ([`Capture::Single`]) or two ([`Capture::LaunchOnCapture`]) |
+//! | [`capture`](Pattern::capture) | one [`Capture`] | the functional edges between the load and the unload: one that captures ([`Capture::Single`]), two with the primary inputs held, launch then capture ([`Capture::LaunchOnCapture`]), or one that captures after the load itself launches ([`Capture::LaunchOnShift`]) |
 //! | [`load`](Pattern::load) | one vector per chain, each as long as the chain | the bit the flip-flop at position `p` of chain `k` holds once the load is over |
-//! | [`inputs`](Pattern::inputs) | one bit per primary input other than the clock, in declaration order | the value on that input from the start of the load until the capture edge, over both edges of a launch-on-capture test |
-//! | [`outputs`](Pattern::outputs) | one bit per primary output, in declaration order | what that output shows once the capture inputs have settled, before the capture edge; under launch on capture, in frame 2, between the two edges |
+//! | [`pushed_out`](Pattern::pushed_out) | one bit per chain under [`Capture::LaunchOnShift`], none otherwise | the bit the launch edge pushes out of chain `k`: what its last flip-flop holds one edge before the load is over |
+//! | [`inputs`](Pattern::inputs) | one bit per primary input other than the clock, in declaration order | the value on that input from the start of the load until the capture edge, over both frames of a launch-on-capture or launch-on-shift test |
+//! | [`outputs`](Pattern::outputs) | one bit per primary output, in declaration order | what that output shows once the capture inputs have settled, before the capture edge; under launch on capture or launch on shift, in frame 2, before the last edge |
 //! | [`response`](Pattern::response) | one vector per chain, each as long as the chain | the state the flip-flop at position `p` of chain `k` holds after the capture edge, the second one under launch on capture |
 //!
 //! - The clock is a primary input of the design and the bench drives it,
@@ -33,10 +34,10 @@
 //!   port. It takes a bit in [`inputs`](Pattern::inputs) and one in
 //!   [`outputs`](Pattern::outputs), and the bench drives it through a net
 //!   so that it can read it back.
-//! - [`load`](Pattern::load) and [`inputs`](Pattern::inputs) are always 0
-//!   or 1. An `x` on either would reach the logic, and each simulator
-//!   resolves it its own way, so a don't-care there is filled before the
-//!   pattern is built.
+//! - [`load`](Pattern::load), [`pushed_out`](Pattern::pushed_out) and
+//!   [`inputs`](Pattern::inputs) are always 0 or 1. An `x` on any would
+//!   reach the logic, and each simulator resolves it its own way, so a
+//!   don't-care there is filled before the pattern is built.
 //! - Every identifier the bench declares begins with `tb_`, or with the
 //!   first of `tb1_`, `tb2_`, ... that neither the module nor a port of the
 //!   design begins with, and its module is `<module>_tb` unless a port has
@@ -45,7 +46,9 @@
 //! [`Testbench::new`] checks every pattern against the design and returns
 //! the first [`PatternError`]: an empty list, a [`load`](Pattern::load) or
 //! [`response`](Pattern::response) without one vector per chain or with a
-//! vector longer or shorter than its chain, an
+//! vector longer or shorter than its chain, a
+//! [`pushed_out`](Pattern::pushed_out) that is not empty outside launch on
+//! shift or not one bit per chain under it, an
 //! [`inputs`](Pattern::inputs) or [`outputs`](Pattern::outputs) of the
 //! wrong length, or a pattern whose every expected bit is a don't care,
 //! which the bench could pass without comparing anything.
@@ -63,6 +66,34 @@
 //! there. It is for the design or its fault injection to bring the delay;
 //! a design without delays passes as it does under one edge.
 //!
+//! # Launch on shift
+//!
+//! A skewed-load transition test launches the change with the last edge
+//! of the load, while `scan_en` is still 1, and clocks the design once
+//! more to capture its effect. [`launch_on_shift`] builds such patterns
+//! from a batch of the
+//! [`LaunchOnShiftSimulator`](crate::sim::LaunchOnShiftSimulator).
+//!
+//! The load has `M + 1` edges, one more than [`Capture::Single`] needs.
+//! The bit for position `p` goes on `scan_in[k]` at edge `M - p`, and at
+//! edge `M - L` the chain of length `L` takes
+//! [`pushed_out`](Pattern::pushed_out) in place of the position it does
+//! not have; the edges before that carry 0. One edge before the last,
+//! every chain then holds the state of frame 1 whatever it held before
+//! the load: at position `p` the loaded bit of position `p + 1`, and in
+//! its last flip-flop the pushed-out bit, for a chain as long as `M` as
+//! for one of a single flip-flop. The last edge is the launch edge: it
+//! rises 10 steps after the edge before it and lasts two, `scan_en` falls
+//! with the clock, the [`outputs`](Pattern::outputs) are compared one step
+//! later, and the capture edge rises 4 steps after the launch edge with
+//! `scan_en` at 0, the interval of launch on capture. So a delay longer
+//! than 4 and shorter than 10 is missed at speed, and has settled by the
+//! launch edge and by every edge of the shift, where the scan path alone
+//! is read.
+//!
+//! [`Stil`] writes no launch-on-shift test: it returns
+//! [`StilError::LaunchOnShift`] for one.
+//!
 //! # Unequal chain lengths
 //!
 //! Let `M` be the `shift_cycles` of the chain map and `L` the length of
@@ -72,7 +103,8 @@
 //!   `p` goes on `scan_in[k]` at edge `M - 1 - p`, so a chain shorter than
 //!   `M` takes its `L` bits on the last `L` edges. On the `M - L` edges
 //!   before them the bench drives `scan_in[k]` with 0, which the chain
-//!   does not keep.
+//!   does not keep. Under [`Capture::LaunchOnShift`] one edge comes first,
+//!   [as its section says](#launch-on-shift).
 //! - **Unload.** `scan_out[k]` is compared on cycles `0` to `L - 1`. Cycle
 //!   `t` is after `t` rising edges with `scan_en` at 1 have followed the
 //!   capture edge, and `scan_out[k]` shows there the state position
@@ -89,17 +121,23 @@
 //!
 //! # Sampling points
 //!
-//! The clock rests at 0. Every rising edge of the load, of a single
-//! capture and of the unload lasts five time steps:
+//! The clock rests at 0. Every rising edge lasts five time steps but a
+//! launch edge, which lasts two:
 //!
 //! 1. **Load.** [`inputs`](Pattern::inputs) are driven, `scan_en` rises to
-//!    1, and `M` edges shift [`load`](Pattern::load) in.
+//!    1, and `M` edges shift [`load`](Pattern::load) in. Under
+//!    [`Capture::LaunchOnShift`] one edge comes before them and the last
+//!    is the launch edge.
 //! 2. **Capture.** `scan_en` falls to 0. Five time steps later
 //!    [`outputs`](Pattern::outputs) are compared; then one rising edge
 //!    captures. Under [`Capture::LaunchOnCapture`] the launch edge
 //!    rises five time steps after `scan_en` fell and lasts two; the
 //!    [`outputs`](Pattern::outputs) are compared one step after it fell,
 //!    and the capture edge rises one step later, 4 after the launch edge.
+//!    Under [`Capture::LaunchOnShift`] the launch edge lasts two as well,
+//!    `scan_en` falls as the clock does, and the outputs are compared one
+//!    step later, 3 after the launch edge rose; the capture edge follows
+//!    as under launch on capture.
 //! 3. **Unload.** `scan_en` rises to 1 and [`response`](Pattern::response)
 //!    is compared cycle by cycle, with a rising edge between two cycles.
 //!
@@ -141,6 +179,7 @@
 //!     name: "set".to_owned(),
 //!     capture: Capture::Single,
 //!     load: vec![vec![true]],
+//!     pushed_out: Vec::new(),
 //!     inputs: vec![true],
 //!     outputs: vec![Expect::One],
 //!     response: vec![vec![Expect::Zero]],
@@ -160,6 +199,6 @@ mod testbench;
 #[cfg(test)]
 mod tests;
 
-pub use launch::{launch_on_capture, LaunchError};
+pub use launch::{launch_on_capture, launch_on_shift, LaunchError};
 pub use stil::{Stil, StilError};
 pub use testbench::{Capture, Expect, Pattern, PatternError, Testbench};

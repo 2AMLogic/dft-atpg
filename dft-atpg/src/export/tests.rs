@@ -163,6 +163,7 @@ fn set() -> Pattern {
         name: "set".to_owned(),
         capture: Capture::Single,
         load: vec![vec![true]],
+        pushed_out: Vec::new(),
         inputs: vec![true],
         outputs: vec![One],
         response: vec![vec![Zero]],
@@ -223,6 +224,7 @@ fn delta_patterns() -> Vec<Pattern> {
             name: "count".to_owned(),
             capture: Capture::Single,
             load: vec![vec![false, true, true], vec![false, true]],
+            pushed_out: Vec::new(),
             inputs: vec![false, true, false, true],
             outputs: vec![Zero, One, One],
             response: vec![vec![One, One, Zero], vec![One, Zero]],
@@ -231,6 +233,7 @@ fn delta_patterns() -> Vec<Pattern> {
             name: "reset".to_owned(),
             capture: Capture::Single,
             load: vec![vec![true, true, false], vec![true, false]],
+            pushed_out: Vec::new(),
             inputs: vec![true, false, true, false],
             outputs: vec![DontCare, DontCare, One],
             response: vec![vec![Zero, Zero, DontCare], vec![Zero, One]],
@@ -239,11 +242,32 @@ fn delta_patterns() -> Vec<Pattern> {
             name: "toggle".to_owned(),
             capture: Capture::Single,
             load: vec![vec![true, false, true], vec![false, false]],
+            pushed_out: Vec::new(),
             inputs: vec![false, true, true, true],
             outputs: vec![One, DontCare, One],
             response: vec![vec![Zero, One, One], vec![One, Zero]],
         },
     ]
+}
+
+/// A launch-on-shift test for `delta` stitched with two chains: the load
+/// and the capture inputs of `count`, with the bit each chain pushes out.
+///
+/// Provenance: original construction, derived by hand from the equations
+/// of `delta`. The last shift leaves the loaded state in the chains, so
+/// frame 2 sees what `count` captures and the expected values are those of
+/// `count`. Chain 0 is `c0 c1 r0` and pushes out 1; chain 1 is `r1 r2` and
+/// pushes out 0.
+fn skew() -> Pattern {
+    Pattern {
+        name: "skew".to_owned(),
+        capture: Capture::LaunchOnShift,
+        load: vec![vec![false, true, true], vec![false, true]],
+        pushed_out: vec![true, false],
+        inputs: vec![false, true, false, true],
+        outputs: vec![Zero, One, One],
+        response: vec![vec![One, One, Zero], vec![One, Zero]],
+    }
 }
 
 /// A one-stage shift register with no primary output: the scan response is
@@ -267,6 +291,7 @@ fn fill() -> Pattern {
         name: "fill".to_owned(),
         capture: Capture::Single,
         load: vec![vec![false]],
+        pushed_out: Vec::new(),
         inputs: vec![true],
         outputs: vec![],
         response: vec![vec![One]],
@@ -309,6 +334,7 @@ fn poke() -> Pattern {
         name: "poke".to_owned(),
         capture: Capture::Single,
         load: vec![vec![false]],
+        pushed_out: Vec::new(),
         inputs: vec![true, true, false, false, false, true, false],
         outputs: vec![Zero, One, Zero],
         response: vec![vec![One]],
@@ -592,6 +618,79 @@ fn the_load_and_the_unload_follow_the_chain_map_order() {
 }
 
 #[test]
+fn a_launch_on_shift_load_ends_in_the_launch_edge() {
+    let stitched = stitch(&delta(), 2);
+    let verilog = bench(&stitched, vec![skew()]).verilog();
+
+    // Edge e carries the bit for position 3 - e: chain 0 takes its
+    // pushed-out bit at edge 0 and positions 2, 1 and 0 at edges 1, 2 and
+    // 3; chain 1, one shorter, takes padding, its pushed-out bit and its
+    // two positions. The first value is set before the pattern and the
+    // last is the unload's.
+    assert_eq!(
+        scan_in_drives(&verilog),
+        ["2'b00", "2'b01", "2'b01", "2'b11", "2'b00", "2'b00"],
+        "{verilog}"
+    );
+    assert_eq!(verilog.matches("    // Load edge ").count(), 4, "{verilog}");
+    assert!(
+        verilog.contains(
+            "    // Load edge 0 of 4: chain 0 takes the bit it pushes out; padding on chain 1.\n"
+        ),
+        "{verilog}"
+    );
+    assert!(
+        verilog.contains(
+            "    // Load edge 1 of 4: chain 0 takes position 2; chain 1 takes the bit it pushes out.\n"
+        ),
+        "{verilog}"
+    );
+    // The launch edge is the last load edge, with scan enabled, and the
+    // scan enable falls with the clock.
+    assert!(
+        verilog.contains(
+            r#"    // Load edge 3 of 4, the launch edge: chain 0 takes position 0; chain 1 takes position 0.
+    tb_scan_in = 2'b00;
+    #5;
+    tb_clk = 1'b1;
+    #2;
+    tb_clk = 1'b0;
+    // Capture with scan disabled. Frame 2, compared before the capture edge.
+    tb_scan_en = 1'b0;
+    #1;
+"#
+        ),
+        "{verilog}"
+    );
+    // The capture edge follows the comparisons as under launch on capture.
+    assert!(
+        verilog.contains(
+            "    #1;\n    tb_clk = 1'b1;\n    #5;\n    tb_clk = 1'b0;\n    tb_scan_en = 1'b1;\n"
+        ),
+        "{verilog}"
+    );
+    // Three ordinary load edges and two between the three unload cycles.
+    assert_eq!(verilog.matches("    tb_pulse;\n").count(), 5, "{verilog}");
+
+    // Frame 2 sees the loaded state, so the comparisons are those of
+    // `count`.
+    assert_eq!(
+        comparisons(&verilog),
+        comparisons(&bench(&stitched, vec![delta_patterns().remove(0)]).verilog()),
+        "{verilog}"
+    );
+    if !have_icarus() {
+        return;
+    }
+    let (code, output) = replay(&stitched.verilog(), &verilog);
+    assert_eq!(code, Some(0), "{output}");
+    assert!(
+        output.contains("pass: 1 pattern, 8 comparisons\n"),
+        "{output}"
+    );
+}
+
+#[test]
 fn a_dont_care_expected_bit_is_not_compared() {
     let stitched = stitch(&delta(), 2);
     let verilog = bench(&stitched, delta_patterns()).verilog();
@@ -735,6 +834,37 @@ fn patterns_that_do_not_fit_the_design_are_rejected() {
             }
         ),
         "pattern 2 (toggle): `outputs` has 4 bits, but the design has 3 primary outputs"
+    );
+
+    let mut wrong = count();
+    wrong.pushed_out = vec![false, false];
+    assert_eq!(
+        reject(
+            vec![wrong],
+            PatternError::PushedOutCount {
+                pattern: 0,
+                name: "count".to_owned(),
+                expected: 0,
+                found: 2,
+            }
+        ),
+        "pattern 0 (count): `pushed_out` has 2 bits, but only launch on shift pushes a bit out of a chain"
+    );
+
+    let mut wrong = count();
+    wrong.capture = Capture::LaunchOnShift;
+    wrong.pushed_out = vec![false];
+    assert_eq!(
+        reject(
+            vec![wrong],
+            PatternError::PushedOutCount {
+                pattern: 0,
+                name: "count".to_owned(),
+                expected: 2,
+                found: 1,
+            }
+        ),
+        "pattern 0 (count): `pushed_out` has 1 bit, but the design has 2 chains"
     );
 
     let mut wrong = count();
@@ -1095,6 +1225,7 @@ fn icarus_agrees_with_a_model_that_never_shifts_on_every_chain_count() {
                 name: format!("random{index}"),
                 capture: Capture::Single,
                 load: by_position(&state),
+                pushed_out: Vec::new(),
                 inputs: driven,
                 outputs,
                 response,
@@ -1159,6 +1290,7 @@ fn last_chain_only() -> Pattern {
         name: "last".to_owned(),
         capture: Capture::Single,
         load: (0..=last).map(|chain| vec![chain == last]).collect(),
+        pushed_out: Vec::new(),
         inputs: vec![],
         outputs: vec![],
         response: (0..=last)
