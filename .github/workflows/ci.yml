@@ -23,6 +23,7 @@ jobs:
       - run: python3 --version
       - run: python3 scripts/check-licence.py
       - run: python3 scripts/test_check_licence.py
+      - run: python3 scripts/test_prune_branch.py
 
   fmt:
     name: fmt (${{ matrix.runner }})

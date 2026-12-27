@@ -429,18 +429,12 @@ original `<branch-sha>`, and the `<delete-flag>` for its tag (`-d` for
 `no unique commits`, `-D` for a `landed` tag).
 
 ```bash
-if ! current_tip=$(git show-ref --verify --hash "refs/heads/$branch") ||
-   [ "$current_tip" != "<branch-sha>" ]; then
-  echo "KEEP $branch: unverifiable: branch tip changed or could not be read" >&2
-  exit 1
-fi
-git branch <delete-flag> -- "$branch"
+bash .claude/skills/repo/scripts/prune-branch.sh "$branch" "<branch-sha>" <delete-flag>
 ```
 
-A changed or missing ref invalidates the verdict: report KEEP, and rerun the
-loss check from the resolver before any later attempt. The final read and
-`git branch` are separate Git operations. If another writer is active on
-the ref during deletion, KEEP it until that writer is finished.
+The script deletes the ref only while it still names `<branch-sha>`, and keeps a
+branch in use by a worktree. A KEEP invalidates the verdict: rerun the loss
+check from the resolver before any later attempt.
 
 > **`git branch -d` is not the classifier — and `-D` is not the fix.**
 > On a squash-merging repo `-d` refuses *every* landed branch, because squashing
