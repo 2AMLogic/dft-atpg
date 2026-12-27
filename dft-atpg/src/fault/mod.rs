@@ -25,7 +25,9 @@
 //! invalid connectivity as a [`NetlistError`].
 //!
 //! The same sites also carry [`TransitionFault`]s, slow to rise or to
-//! fall, which two-frame simulation detects; see [`transition_faults`].
+//! fall, which two-frame simulation detects; see [`transition_faults`] for
+//! that universe and [`CollapsedTransitionFaults`] for its equivalence
+//! classes.
 //!
 //! ```
 //! use dft_atpg::fault::{CollapsedFaults, Driver, GateKind, NetlistBuilder};
@@ -59,5 +61,8 @@ pub use netlist::{
     ScanCellId, Sink, MAX_REPORTED_CYCLE_NETS,
 };
 pub use primitive::{Arity, GateKind};
-pub use transition::{transition_faults, Transition, TransitionFault};
+pub use transition::{
+    transition_faults, CollapsedTransitionFaults, Transition, TransitionFault,
+    TransitionFaultMapping,
+};
 pub use verilog::{parse_verilog, tokenize_verilog, VerilogError, VerilogToken};

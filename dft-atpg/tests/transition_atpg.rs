@@ -14,7 +14,9 @@ use dft_atpg::atpg::{
     Aborted, Fill, TransitionAtpg, TransitionFlow, TransitionOutcome, TransitionStatus,
     TransitionTestSet, TwoFrame,
 };
-use dft_atpg::fault::{transition_faults, FaultSite, GateKind, Netlist, TransitionFault};
+use dft_atpg::fault::{
+    transition_faults, CollapsedTransitionFaults, FaultSite, GateKind, Netlist, TransitionFault,
+};
 use dft_atpg::podem::{self, Podem};
 use dft_atpg::sat::{self, Miter, Solver};
 use dft_atpg::sim::{Pattern, TransitionSimulator, Tri};
@@ -216,20 +218,42 @@ fn a_budget_that_runs_out_aborts_and_proves_nothing() {
             "{fault:?}"
         );
     }
-    let test_set = TransitionFlow::new(&netlist)
+    let collapsed = TransitionFlow::new(&netlist)
         .podem_limits(common::nothing())
         .sat_limits(none)
         .run();
-    let summary = test_set.summary();
+    let summary = collapsed.summary();
     assert_eq!(summary.aborted, summary.total_faults);
     assert_eq!((summary.detected, summary.untestable), (0, 0));
+    // Nothing is ever detected, so every target is asked about: every
+    // class once, where the uncollapsed flow asks about every fault.
+    assert_eq!(collapsed.counters().targets, summary.collapsed_faults);
+    let plain = TransitionFlow::new(&netlist)
+        .podem_limits(common::nothing())
+        .sat_limits(none)
+        .collapse(false)
+        .run();
+    assert_eq!(plain.summary(), summary);
+    assert_eq!(plain.counters().targets, summary.total_faults);
+    assert!(collapsed.counters().targets < plain.counters().targets);
 }
 
 fn check_test_set(name: &str, netlist: &Netlist, test_set: &TransitionTestSet) {
     let faults: Vec<TransitionFault> = transition_faults(netlist).collect();
     assert_eq!(test_set.faults(), faults);
+    let classes = CollapsedTransitionFaults::new(netlist);
+    assert_eq!(test_set.classes(), &classes);
+    let position = |fault: TransitionFault| {
+        faults
+            .iter()
+            .position(|&other| other == fault)
+            .expect("a fault of the universe")
+    };
+    // An uncollapsed simulation of the same final patterns: the statuses
+    // are the coverage of every fault expanded through the classes.
     let mut simulator = TransitionSimulator::new(netlist);
     simulator.simulate(test_set.patterns()).unwrap();
+    let mut detected = 0;
     for (&fault, &status) in faults.iter().zip(test_set.statuses()) {
         let expected = if testable(netlist, fault) {
             TransitionStatus::Detected
@@ -242,6 +266,13 @@ fn check_test_set(name: &str, netlist: &Netlist, test_set: &TransitionTestSet) {
             status == TransitionStatus::Detected,
             "{name}: {fault:?}"
         );
+        // Every member of a class has the status of its representative.
+        assert_eq!(
+            status,
+            test_set.statuses()[position(classes.mapping(fault).representative)],
+            "{name}: {fault:?}"
+        );
+        detected += usize::from(status == TransitionStatus::Detected);
     }
     assert!(test_set
         .patterns()
@@ -252,7 +283,57 @@ fn check_test_set(name: &str, netlist: &Netlist, test_set: &TransitionTestSet) {
         summary.detected + summary.untestable + summary.aborted,
         summary.total_faults
     );
+    assert_eq!(summary.total_faults, faults.len());
+    assert_eq!(summary.collapsed_faults, classes.collapsed_count());
+    assert_eq!(summary.detected, detected);
     assert_eq!(summary.pattern_count, test_set.patterns().len());
+}
+
+#[test]
+fn a_collapsed_run_targets_classes_and_reaches_the_uncollapsed_verdicts() {
+    let mut fewer = false;
+    for (name, netlist) in &circuits() {
+        let classes = CollapsedTransitionFaults::new(netlist);
+        let collapsed = TransitionFlow::new(netlist).run();
+        let plain = TransitionFlow::new(netlist).collapse(false).run();
+        check_test_set(name, netlist, &collapsed);
+        check_test_set(name, netlist, &plain);
+        assert_eq!(collapsed.statuses(), plain.statuses(), "{name}");
+        assert_eq!(collapsed.classes(), plain.classes(), "{name}");
+        // Same verdict on every fault, then; the patterns that reach it
+        // need not be the same, since each run generates the test of a
+        // class for another member.
+        let (a, b) = (collapsed.summary(), plain.summary());
+        assert_eq!(
+            (
+                a.total_faults,
+                a.collapsed_faults,
+                a.detected,
+                a.untestable,
+                a.aborted
+            ),
+            (
+                b.total_faults,
+                b.collapsed_faults,
+                b.detected,
+                b.untestable,
+                b.aborted
+            ),
+            "{name}"
+        );
+        // One target per class at most, against one per fault at most.
+        assert!(
+            collapsed.counters().targets <= classes.collapsed_count(),
+            "{name}"
+        );
+        assert!(
+            plain.counters().targets <= plain.summary().total_faults
+                && collapsed.counters().targets <= plain.counters().targets,
+            "{name}"
+        );
+        fewer |= collapsed.counters().targets < plain.counters().targets;
+    }
+    assert!(fewer, "collapsing saves a target somewhere");
 }
 
 #[test]
@@ -284,24 +365,36 @@ fn compaction_loses_no_detected_fault_and_two_runs_are_identical() {
 
 #[test]
 fn the_report_says_what_untestable_means() {
-    let test_set = TransitionFlow::new(&ring()).run();
+    let ring = ring();
+    let classes = CollapsedTransitionFaults::new(&ring);
+    let test_set = TransitionFlow::new(&ring).run();
     let summary = test_set.summary();
     assert!(summary.untestable > 0);
-    let json = test_set.coverage_json();
+    assert!(classes.collapsed_count() < classes.raw_count());
     assert_eq!(
-        json,
+        test_set.coverage_json(),
         format!(
-            "{{\n  \"schema\": \"dft-atpg/transition-coverage/1\",\n  \
+            "{{\n  \"schema\": \"dft-atpg/transition-coverage/2\",\n  \
              \"launch_scheme\": \"launch-on-capture\",\n  \
              \"primary_inputs\": \"held\",\n  \
-             \"total_faults\": {},\n  \"detected\": {},\n  \"untestable\": {},\n  \
+             \"total_faults\": {},\n  \"collapsed_faults\": {},\n  \
+             \"detected\": {},\n  \"untestable\": {},\n  \
              \"aborted\": 0,\n  \"fault_coverage_pct\": {:.4},\n  \
              \"test_efficiency_pct\": 100.0000,\n  \"pattern_count\": {}\n}}\n",
             summary.total_faults,
+            summary.collapsed_faults,
             summary.detected,
             summary.untestable,
             summary.fault_coverage_pct(),
             summary.pattern_count,
         )
+    );
+    // The report counts every fault: the percentages are over the full
+    // universe, and every member of a class shares its status.
+    assert_eq!(summary.total_faults, classes.raw_count());
+    assert_eq!(summary.collapsed_faults, classes.collapsed_count());
+    assert_eq!(
+        summary.fault_coverage_pct(),
+        100.0 * summary.detected as f64 / summary.total_faults as f64
     );
 }

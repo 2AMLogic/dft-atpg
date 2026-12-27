@@ -243,7 +243,10 @@ impl<'a> LaunchOnShiftSimulator<'a> {
     }
 
     /// Creates a simulator for `faults` of the netlist of `design`, in raw
-    /// fault order and without repeats.
+    /// fault order and without repeats. The representatives of
+    /// [`CollapsedTransitionFaults`](crate::fault::CollapsedTransitionFaults)
+    /// give a collapsed run: a class is detected exactly when its
+    /// representative is, under launch on shift as under launch on capture.
     ///
     /// # Errors
     ///

@@ -20,16 +20,35 @@
 //!
 //! As for stuck-at faults, only the unsatisfiable miter proves it. A
 //! search that runs out of budget is [`Aborted`](TransitionOutcome::Aborted).
+//! Every fault of an equivalence class of
+//! [`CollapsedTransitionFaults`](crate::fault::CollapsedTransitionFaults)
+//! has the tests of its representative, so that verdict, and that abort,
+//! holds for the whole class.
 //!
 //! # The flow
 //!
-//! [`TransitionFlow::run`] takes the uncollapsed [`transition_faults`] in
-//! their order and generates a test for each one that no pattern so far
-//! detects, with the fault dropping, cube merging, X fill and reverse-order
-//! compaction of [`Flow`](super::Flow). Every pattern is binary and holds
-//! one value per [`combinational_input`](Netlist::combinational_inputs):
-//! the primary inputs, then the state to scan in. The final statuses come
-//! from a fresh simulation of the final patterns.
+//! [`TransitionFlow::run`] takes the representatives of
+//! [`CollapsedTransitionFaults`](crate::fault::CollapsedTransitionFaults),
+//! one per equivalence class of [`transition_faults`], in their order and
+//! generates a test for each one that no pattern so far detects, with the
+//! fault dropping, cube merging, X fill and reverse-order compaction of
+//! [`Flow`](super::Flow). Every pattern is binary and holds one value per
+//! [`combinational_input`](Netlist::combinational_inputs): the primary
+//! inputs, then the state to scan in. The final statuses come from a fresh
+//! simulation of the final patterns over **every** fault: a fault a final
+//! pattern detects is detected, and every other fault has what the
+//! generator concluded about the representative of its class. The
+//! statuses and the counts of the report are over every fault, then, and
+//! the report also says how many classes they form.
+//!
+//! [`TransitionFlow::collapse`] switches collapsing off. The flow then
+//! targets every fault in the order of [`transition_faults`], as it did
+//! before the classes existed. Without a budget both runs reach the same
+//! verdict on every fault. Their patterns need not be the same, since a
+//! collapsed run generates the test of a class for its representative, and
+//! the uncollapsed run for whichever member comes first. With a budget, an
+//! aborted representative leaves its whole class aborted, where the
+//! uncollapsed run might still have found a test for another member.
 //!
 //! ```
 //! use dft_atpg::atpg::TransitionFlow;
@@ -42,11 +61,15 @@
 //! let netlist = builder.build()?;
 //!
 //! // A cell that toggles: q = 1 launches a rise on d and q = 0 a fall.
+//! // Every site is on the wire from q to the cell, so the eight faults
+//! // form two classes, one per edge.
 //! let test_set = TransitionFlow::new(&netlist).run();
 //! let summary = test_set.summary();
 //! assert_eq!(summary.aborted, 0);
 //! assert_eq!(summary.detected + summary.untestable, summary.total_faults);
+//! assert_eq!((summary.total_faults, summary.collapsed_faults), (8, 2));
 //! assert_eq!(summary.pattern_count, 2);
+//! assert_eq!(test_set.counters().targets, 2);
 //! # Ok::<(), dft_atpg::fault::NetlistError>(())
 //! ```
 
@@ -55,13 +78,13 @@ use std::slice;
 use super::compaction::{compact_transitions, Cubes, Fill};
 use super::report::{line, percentage};
 use super::{Aborted, Atpg, Counters, Outcome, Statistics, TwoFrame};
-use crate::fault::{transition_faults, Netlist, TransitionFault};
+use crate::fault::{transition_faults, CollapsedTransitionFaults, Netlist, TransitionFault};
 use crate::podem;
 use crate::sat;
 use crate::sim::{Pattern, TransitionSimulator};
 
 /// The `schema` value of the transition coverage report.
-const SCHEMA: &str = "dft-atpg/transition-coverage/1";
+const SCHEMA: &str = "dft-atpg/transition-coverage/2";
 
 /// The result of one [`TransitionAtpg::generate`] call.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,21 +182,24 @@ pub enum TransitionStatus {
     Aborted(Aborted),
 }
 
-/// Test generation for every transition fault of one [`Netlist`].
+/// Test generation for the transition faults of one [`Netlist`]: one
+/// target per equivalence class, or every fault.
 pub struct TransitionFlow<'a> {
     atpg: TransitionAtpg<'a>,
     fill: Fill,
     compaction: bool,
+    collapse: bool,
 }
 
 impl<'a> TransitionFlow<'a> {
     /// Creates a flow for `netlist`, without limits, with
-    /// [`Fill::DEFAULT`] and with compaction on.
+    /// [`Fill::DEFAULT`], with compaction on and with collapsing on.
     pub fn new(netlist: &'a Netlist) -> Self {
         Self {
             atpg: TransitionAtpg::new(netlist),
             fill: Fill::DEFAULT,
             compaction: true,
+            collapse: true,
         }
     }
 
@@ -202,19 +228,51 @@ impl<'a> TransitionFlow<'a> {
         self
     }
 
+    /// Sets whether the targets are collapsed to one representative per
+    /// equivalence class of
+    /// [`CollapsedTransitionFaults`](crate::fault::CollapsedTransitionFaults),
+    /// as [`Flow`](super::Flow) targets the representatives of
+    /// [`CollapsedFaults`](crate::fault::CollapsedFaults). On by default.
+    /// Off, every fault is a target of its own. The report counts every
+    /// fault either way.
+    pub fn collapse(mut self, on: bool) -> Self {
+        self.collapse = on;
+        self
+    }
+
     /// Generates, drops, compacts and reports.
     pub fn run(mut self) -> TransitionTestSet {
         let netlist = self.atpg.netlist();
+        let num_nets = netlist.num_nets();
         let faults: Vec<TransitionFault> = transition_faults(netlist).collect();
-        let mut simulator = TransitionSimulator::new(netlist);
+        let classes = CollapsedTransitionFaults::new(netlist);
+        let collapse = self.collapse;
+        // The target that stands for `fault`: the representative of its
+        // class, or the fault itself.
+        let target = |fault: TransitionFault| {
+            if collapse {
+                classes.mapping(fault).representative
+            } else {
+                fault
+            }
+        };
+        let targets: Vec<TransitionFault> = if collapse {
+            classes.representatives().to_vec()
+        } else {
+            faults.clone()
+        };
+        let mut simulator = TransitionSimulator::with_faults(netlist, targets.iter().copied());
+        // What the generator concluded, for a target it was asked about,
+        // at the target's position among `faults`.
         let mut verdicts: Vec<Option<TransitionStatus>> = vec![None; faults.len()];
         let mut cubes = Cubes::default();
-        let mut targets = 0;
-        for (index, &fault) in faults.iter().enumerate() {
+        let mut asked = 0;
+        for &fault in &targets {
             if simulator.detected(fault) {
                 continue;
             }
-            targets += 1;
+            asked += 1;
+            let verdict = &mut verdicts[fault.index(num_nets)];
             match self.atpg.generate(fault) {
                 TransitionOutcome::Detected(test) => {
                     let cube = if self.compaction {
@@ -231,15 +289,11 @@ impl<'a> TransitionFlow<'a> {
                         if !self.compaction {
                             cubes.pop();
                         }
-                        verdicts[index] = Some(TransitionStatus::Aborted(Aborted::UnverifiedModel));
+                        *verdict = Some(TransitionStatus::Aborted(Aborted::UnverifiedModel));
                     }
                 }
-                TransitionOutcome::Untestable => {
-                    verdicts[index] = Some(TransitionStatus::Untestable);
-                }
-                TransitionOutcome::Aborted(why) => {
-                    verdicts[index] = Some(TransitionStatus::Aborted(why));
-                }
+                TransitionOutcome::Untestable => *verdict = Some(TransitionStatus::Untestable),
+                TransitionOutcome::Aborted(why) => *verdict = Some(TransitionStatus::Aborted(why)),
             }
         }
         let filled = cubes.finish(self.fill);
@@ -250,31 +304,34 @@ impl<'a> TransitionFlow<'a> {
         } else {
             filled
         };
+        // Over every fault: a class is detected exactly when a final
+        // pattern detects any of its members.
         let mut replay = TransitionSimulator::new(netlist);
         replay
             .simulate(&patterns)
             .expect("a final pattern holds one value per combinational input");
         let statuses: Vec<TransitionStatus> = faults
             .iter()
-            .zip(verdicts)
-            .map(|(&fault, verdict)| {
+            .map(|&fault| {
                 if replay.detected(fault) {
                     TransitionStatus::Detected
                 } else {
                     // A dropped target the final patterns do not detect
                     // is an error of this integration, reported as such.
-                    verdict.unwrap_or(TransitionStatus::Aborted(Aborted::UnverifiedModel))
+                    verdicts[target(fault).index(num_nets)]
+                        .unwrap_or(TransitionStatus::Aborted(Aborted::UnverifiedModel))
                 }
             })
             .collect();
-        let summary = TransitionSummary::new(&statuses, patterns.len());
+        let summary = TransitionSummary::new(&classes, &statuses, patterns.len());
         TransitionTestSet {
             faults,
+            classes,
             patterns,
             statuses,
             summary,
             counters: Counters {
-                targets,
+                targets: asked,
                 cubes: cube_count,
                 generator: self.atpg.statistics(),
             },
@@ -286,6 +343,7 @@ impl<'a> TransitionFlow<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransitionTestSet {
     faults: Vec<TransitionFault>,
+    classes: CollapsedTransitionFaults,
     patterns: Vec<Pattern>,
     statuses: Vec<TransitionStatus>,
     summary: TransitionSummary,
@@ -297,6 +355,13 @@ impl TransitionTestSet {
     /// [`transition_faults`].
     pub fn faults(&self) -> &[TransitionFault] {
         &self.faults
+    }
+
+    /// Returns the equivalence classes of
+    /// [`faults`](TransitionTestSet::faults), whether or not the run was
+    /// collapsed.
+    pub fn classes(&self) -> &CollapsedTransitionFaults {
+        &self.classes
     }
 
     /// Returns the final binary patterns, in the order of
@@ -328,13 +393,20 @@ impl TransitionTestSet {
     }
 }
 
-/// The counts of a transition test set, over the uncollapsed transition
-/// faults. `detected + untestable + aborted = total_faults`.
+/// The counts of a transition test set, over every transition fault of
+/// the uncollapsed universe. `detected + untestable + aborted =
+/// total_faults`, and every fault of an equivalence class shares the
+/// status of the class's representative.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TransitionSummary {
     /// Transition faults: two per net stem and per sink pin.
     pub total_faults: usize,
-    /// Faults the final patterns detect.
+    /// Equivalence classes the universe collapses to, the
+    /// `collapsed_count` of
+    /// [`CollapsedTransitionFaults`](crate::fault::CollapsedTransitionFaults):
+    /// the targets of a collapsed run.
+    pub collapsed_faults: usize,
+    /// Faults the final patterns detect, every member of a class counted.
     pub detected: usize,
     /// Faults proved to have no test under launch on capture with held
     /// primary inputs.
@@ -346,12 +418,17 @@ pub struct TransitionSummary {
 }
 
 impl TransitionSummary {
-    fn new(statuses: &[TransitionStatus], pattern_count: usize) -> Self {
+    fn new(
+        classes: &CollapsedTransitionFaults,
+        statuses: &[TransitionStatus],
+        pattern_count: usize,
+    ) -> Self {
         let count = |wanted: fn(&TransitionStatus) -> bool| {
             statuses.iter().filter(|status| wanted(status)).count()
         };
         Self {
             total_faults: statuses.len(),
+            collapsed_faults: classes.collapsed_count(),
             detected: count(|status| *status == TransitionStatus::Detected),
             untestable: count(|status| *status == TransitionStatus::Untestable),
             aborted: count(|status| matches!(status, TransitionStatus::Aborted(_))),
@@ -377,7 +454,9 @@ impl TransitionSummary {
     /// member per line. `launch_scheme` and `primary_inputs` say what
     /// `untestable` is relative to: a fault counted there has no test under
     /// launch on capture with held primary inputs, and another launch
-    /// scheme may still test it.
+    /// scheme may still test it. `total_faults` is the full universe and
+    /// `collapsed_faults` the classes it forms; every other count is over
+    /// the full universe.
     pub fn json(&self) -> String {
         let mut json = String::from("{\n");
         line(&mut json, format_args!("\"schema\": \"{SCHEMA}\","));
@@ -389,6 +468,10 @@ impl TransitionSummary {
         line(
             &mut json,
             format_args!("\"total_faults\": {},", self.total_faults),
+        );
+        line(
+            &mut json,
+            format_args!("\"collapsed_faults\": {},", self.collapsed_faults),
         );
         line(&mut json, format_args!("\"detected\": {},", self.detected));
         line(
