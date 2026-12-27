@@ -204,7 +204,7 @@ impl LaunchOnShiftBatchReport {
 
 /// Where a flip-flop's frame-1 value comes from.
 #[derive(Clone, Copy)]
-enum Source {
+pub(crate) enum Source {
     /// The loaded bit of the flip-flop after it, at this position among the
     /// combinational inputs.
     Loaded(usize),
@@ -388,7 +388,10 @@ impl<'a> LaunchOnShiftSimulator<'a> {
 
 /// Returns where the frame-1 value of every flip-flop of `design` comes
 /// from, with the chains of `stitched`.
-fn sources(design: &Design, stitched: &Stitched) -> Result<Vec<Source>, LaunchOnShiftError> {
+pub(crate) fn sources(
+    design: &Design,
+    stitched: &Stitched,
+) -> Result<Vec<Source>, LaunchOnShiftError> {
     if let Some(flip_flop) = design
         .flip_flops()
         .iter()
