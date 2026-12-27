@@ -3,14 +3,17 @@
 //! simulators.
 //!
 //! Provenance: original construction. The reader is written here from the
-//! subset the exporter documents, shares no code with it, and resolves
-//! signal groups, scan structures, waveform tables, procedures with their
-//! parameters and pattern blocks from the text alone. Every fixture is an
-//! original construction: [`weave`] is wired by hand from the equations in
+//! [IEEE working group grammar][bnf] and [clarifications][clarifications] for
+//! the exercised subset. It resolves groups, scan structures, waveform
+//! tables, call substitutions and pattern blocks from the text alone. Every
+//! fixture is an original construction: [`weave`] is wired by hand from the equations in
 //! its doc comment, and its expected responses are the good values of
 //! [`FaultSimulator`] and [`TransitionSimulator`] on its own patterns, as
 //! the Icarus oracles take them, with a few masked by hand. Nothing here
 //! runs an external tool.
+//!
+//! [bnf]: https://grouper.ieee.org/groups/1450/dot0/bnf.pdf
+//! [clarifications]: https://grouper.ieee.org/groups/1450/dot0/1450_clarifications.pdf
 //!
 //! # What is checked
 //!
@@ -38,8 +41,7 @@ use Expect::{DontCare, One, Zero};
 
 // --- The reader -------------------------------------------------------------
 
-/// One lexical token: a bare word, which may hold `[`, `]`, `:` and `$`, a
-/// quoted string with its quote, or a punctuation mark.
+/// One lexical token: a bare word, a quoted string with its quote, or a punctuation mark.
 #[derive(Clone, Debug, PartialEq)]
 enum Token {
     Word(String),
@@ -61,7 +63,7 @@ impl Token {
 /// string that runs to the same quote, and the punctuation of the language
 /// stands alone.
 fn tokenize(text: &str) -> Vec<Token> {
-    const PUNCTUATION: [char; 7] = ['{', '}', ';', '=', '(', ')', ','];
+    const PUNCTUATION: [char; 8] = ['{', '}', ';', '=', '(', ')', ',', '+'];
     let mut tokens = Vec::new();
     let mut chars = text.chars().peekable();
     while let Some(character) = chars.next() {
@@ -74,12 +76,17 @@ fn tokenize(text: &str) -> Vec<Token> {
                     }
                 }
             }
-            '{' | '}' | ';' | '=' | '(' | ')' | ',' => tokens.push(Token::Punct(character)),
+            _ if PUNCTUATION.contains(&character) => tokens.push(Token::Punct(character)),
             quote @ ('"' | '\'') => {
                 let mut string = String::new();
-                for inner in chars.by_ref() {
-                    if inner == quote {
+                let mut nested = false;
+                loop {
+                    let inner = chars.next().expect("a closing quote");
+                    if inner == quote && !nested {
                         break;
+                    }
+                    if quote == '\'' && inner == '"' {
+                        nested = !nested;
                     }
                     string.push(inner);
                 }
@@ -130,31 +137,20 @@ impl Statement {
             .expect("the statement has that word")
     }
 
-    /// Returns the words of the statement after its first.
-    fn rest(&self) -> &[Token] {
-        &self.words[1..]
-    }
-
-    /// Returns the `ref` and the `value` of the item `ref = value`.
-    fn assignment(&self) -> (&str, &str) {
-        assert_eq!(
-            self.words.len(),
-            3,
-            "an item is `ref = value`: {:?}",
-            self.words
-        );
-        assert_eq!(self.words[1], Token::Punct('='), "{:?}", self.words);
-        (self.words[0].text(), self.words[2].text())
-    }
-
-    /// Returns the bare words of the statement after its first, which for
-    /// a procedure are its parameters and for a call its arguments.
-    fn bare_words(&self) -> Vec<String> {
-        self.rest()
+    /// Returns the signal reference and waveform characters of an assignment.
+    fn waveform_data(&self) -> (&str, String) {
+        let [reference, Token::Punct('='), data @ ..] = self.words.as_slice() else {
+            panic!("invalid waveform assignment: {:?}", self.words);
+        };
+        assert!(!data.is_empty());
+        let value: String = data
             .iter()
-            .filter(|token| matches!(token, Token::Word(_)))
-            .map(|token| token.text().to_owned())
-            .collect()
+            .map(|token| match token {
+                Token::Word(chars) => chars.as_str(),
+                other => panic!("invalid waveform token: {other:?}"),
+            })
+            .collect();
+        (reference.text(), value)
     }
 }
 
@@ -178,15 +174,19 @@ fn parse(tokens: &[Token], position: &mut usize, closing: bool) -> Vec<Statement
             words.push(tokens[*position].clone());
             *position += 1;
         }
+        assert!(!words.is_empty(), "a statement needs a head");
         let block = if tokens.get(*position) == Some(&Token::Punct('{')) {
             *position += 1;
             Some(parse(tokens, position, true))
         } else {
+            assert_eq!(
+                tokens.get(*position),
+                Some(&Token::Punct(';')),
+                "missing semicolon after {words:?}"
+            );
+            *position += 1;
             None
         };
-        if tokens.get(*position) == Some(&Token::Punct(';')) {
-            *position += 1;
-        }
         statements.push(Statement { words, block });
     }
     assert!(!closing, "a block without its closing brace");
@@ -206,7 +206,7 @@ struct Chain {
     length: usize,
     scan_in: String,
     scan_out: String,
-    scan_enable: String,
+    clock: String,
 }
 
 /// One waveform: the character that selects it and its events in ns.
@@ -225,11 +225,10 @@ struct Table {
     waveforms: Vec<(String, Vec<Waveform>)>,
 }
 
-/// One procedure: its name, its parameters and its body.
+/// One named procedure with a body.
 #[derive(Clone, Debug)]
 struct Procedure {
     name: String,
-    parameters: Vec<String>,
     body: Vec<Statement>,
 }
 
@@ -243,7 +242,10 @@ struct Document {
     tables: Vec<Table>,
     burst: String,
     burst_patterns: Vec<String>,
-    initial_table: String,
+    timing_domain: String,
+    selected_timing: String,
+    scan_domain: String,
+    selected_scan: String,
     called_burst: String,
     procedures: Vec<Procedure>,
     patterns: Vec<(String, Vec<Statement>)>,
@@ -267,32 +269,27 @@ fn nanoseconds(text: &str) -> i64 {
     }
 }
 
-/// Returns every signal a declaration or a member names: a bus
-/// `name[left:right]` names its bits, and a quoted name is one signal.
-fn expand(member: &str) -> Vec<String> {
-    match (member.find('['), member.rfind(']')) {
-        (Some(open), Some(close)) if close == member.len() - 1 && member.contains(':') => {
-            let (name, range) = member.split_at(open);
-            let (left, right) = range[1..range.len() - 1]
-                .split_once(':')
-                .expect("a range is `left:right`");
-            let (left, right): (i64, i64) = (
-                left.parse().expect("a number"),
-                right.parse().expect("a number"),
-            );
-            (left.min(right)..=left.max(right))
-                .map(|bit| format!("{name}[{bit}]"))
-                .collect()
+/// Reads a signal-group expression of the form member + member + ...
+fn read_group(statement: &Statement) -> (String, Vec<String>) {
+    let [name, Token::Punct('='), Token::Quoted(expression, '\'')] = statement.words.as_slice()
+    else {
+        panic!("invalid signal group: {:?}", statement.words);
+    };
+    let tokens = tokenize(expression);
+    let mut members = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if index % 2 == 0 {
+            members.push(token.text().to_owned());
+        } else {
+            assert_eq!(*token, Token::Punct('+'), "expected + in {expression}");
         }
-        _ => vec![member.to_owned()],
     }
-}
-
-/// Returns `member` as one signal name, unquoting a quoted one.
-fn unquote(member: &str) -> String {
-    let tokens = tokenize(member);
-    assert_eq!(tokens.len(), 1, "`{member}` is not one signal");
-    tokens[0].text().to_owned()
+    assert_eq!(
+        tokens.len() % 2,
+        1,
+        "expected a final member in {expression}"
+    );
+    (name.text().to_owned(), members)
 }
 
 /// Reads `text` as a STIL document of the subset the exporter writes.
@@ -308,7 +305,10 @@ fn read(text: &str) -> Document {
         tables: Vec::new(),
         burst: String::new(),
         burst_patterns: Vec::new(),
-        initial_table: String::new(),
+        timing_domain: String::new(),
+        selected_timing: String::new(),
+        scan_domain: String::new(),
+        selected_scan: String::new(),
         called_burst: String::new(),
         procedures: Vec::new(),
         patterns: Vec::new(),
@@ -324,34 +324,22 @@ fn read(text: &str) -> Document {
             "signals" => {
                 for signal in body() {
                     assert_eq!(signal.words.len(), 2, "{:?}", signal.words);
-                    let kind = signal.word(1).to_owned();
-                    for name in expand(signal.word(0)) {
-                        document.signals.push(Signal {
-                            name,
-                            kind: kind.clone(),
-                        });
-                    }
+                    document.signals.push(Signal {
+                        name: signal.word(0).to_owned(),
+                        kind: signal.word(1).to_owned(),
+                    });
                 }
             }
-            "signalgroups" => {
-                for group in body() {
-                    let (name, members) = group.assignment();
-                    let members: Vec<String> = members
-                        .split_whitespace()
-                        .flat_map(expand)
-                        .map(|member| unquote(&member))
-                        .collect();
-                    document.groups.push((name.to_owned(), members));
-                }
-            }
+            "signalgroups" => document.groups.extend(body().iter().map(read_group)),
             "scanstructures" => {
+                document.scan_domain = block.word(1).to_owned();
                 for scan_chain in body() {
                     assert_eq!(scan_chain.keyword(), "scanchain");
                     let mut chain = Chain {
                         length: 0,
                         scan_in: String::new(),
                         scan_out: String::new(),
-                        scan_enable: String::new(),
+                        clock: String::new(),
                     };
                     for attribute in scan_chain.block.as_ref().expect("a chain has a body") {
                         let value = attribute.word(1).to_owned();
@@ -359,7 +347,7 @@ fn read(text: &str) -> Document {
                             "scanlength" => chain.length = value.parse().expect("a length"),
                             "scanin" => chain.scan_in = value,
                             "scanout" => chain.scan_out = value,
-                            "scanenable" => chain.scan_enable = value,
+                            "scanmasterclock" => chain.clock = value,
                             other => panic!("`{other}` is not a chain attribute"),
                         }
                     }
@@ -367,6 +355,7 @@ fn read(text: &str) -> Document {
                 }
             }
             "timing" => {
+                document.timing_domain = block.word(1).to_owned();
                 for table in body() {
                     assert_eq!(table.keyword(), "waveformtable");
                     let mut parsed = Table {
@@ -383,35 +372,23 @@ fn read(text: &str) -> Document {
                                     for entry in
                                         owner.block.as_ref().expect("a signal has waveforms")
                                     {
-                                        let mut words = entry.words.iter();
-                                        let rest = match words.next() {
-                                            Some(Token::Word(selector)) => {
-                                                entries.push(Waveform {
-                                                    selector: selector
-                                                        .chars()
-                                                        .next()
-                                                        .expect("a character"),
-                                                    events: Vec::new(),
-                                                });
-                                                words.next()
-                                            }
-                                            Some(time) => Some(time),
-                                            None => panic!("an empty waveform statement"),
+                                        let [Token::Word(selector)] = entry.words.as_slice() else {
+                                            panic!("a waveform character heads a block");
                                         };
-                                        let waveform =
-                                            entries.last_mut().expect("a selector went first");
-                                        let mut pairs = rest.into_iter().chain(words);
-                                        while let Some(time) = pairs.next() {
-                                            let Token::Quoted(time, '\'') = time else {
-                                                panic!("a time comes first in an event");
-                                            };
-                                            let event = pairs
-                                                .next()
-                                                .expect("an event after a time")
-                                                .text()
-                                                .to_owned();
-                                            waveform.events.push((nanoseconds(time), event));
-                                        }
+                                        assert_eq!(selector.len(), 1);
+                                        let events =
+                                            entry.block.as_ref().expect("a waveform event block");
+                                        let waveform = Waveform {
+                                            selector: selector.chars().next().unwrap(),
+                                            events: events.iter().map(|event| {
+                                                let [Token::Quoted(time, '\''), Token::Word(event)] = event.words.as_slice() else {
+                                                    panic!("an event has a quoted time and an event character");
+                                                };
+                                                assert!(matches!(event.as_str(), "D" | "U" | "l" | "h" | "X"));
+                                                (nanoseconds(time), event.clone())
+                                            }).collect(),
+                                        };
+                                        entries.push(waveform);
                                     }
                                     parsed.waveforms.push((owner.word(0).to_owned(), entries));
                                 }
@@ -424,33 +401,37 @@ fn read(text: &str) -> Document {
             }
             "patternburst" => {
                 document.burst = block.word(1).to_owned();
-                assert_eq!(body().len(), 1, "a burst holds its PatList");
-                let list = &body()[0];
-                assert_eq!(list.keyword(), "patlist");
-                document.burst_patterns = list
-                    .block
-                    .as_ref()
-                    .expect("a PatList has a body")
-                    .iter()
-                    .flat_map(|statement| {
-                        statement.words.iter().map(|token| token.text().to_owned())
-                    })
-                    .collect();
+                for item in body() {
+                    match item.keyword().as_str() {
+                        "scanstructures" => document.selected_scan = item.word(1).to_owned(),
+                        "patlist" => {
+                            for pattern in item.block.as_ref().expect("a PatList has a body") {
+                                let [Token::Quoted(name, '"')] = pattern.words.as_slice() else {
+                                    panic!("one quoted pattern name per PatList statement");
+                                };
+                                document.burst_patterns.push(name.clone());
+                            }
+                        }
+                        other => panic!("invalid PatternBurst statement {other}"),
+                    }
+                }
             }
             "patternexec" => {
                 for statement in body() {
                     match statement.keyword().as_str() {
-                        "timing" => document.initial_table = statement.word(1).to_owned(),
-                        "patternburstcall" => document.called_burst = statement.word(1).to_owned(),
+                        "timing" => document.selected_timing = statement.word(1).to_owned(),
+                        "patternburst" => document.called_burst = statement.word(1).to_owned(),
                         other => panic!("`{other}` is not a PatternExec statement"),
                     }
                 }
             }
             "procedures" => {
                 for procedure in body() {
+                    let [Token::Quoted(name, '"')] = procedure.words.as_slice() else {
+                        panic!("a procedure header contains only its name");
+                    };
                     document.procedures.push(Procedure {
-                        name: procedure.word(0).to_owned(),
-                        parameters: procedure.bare_words(),
+                        name: name.clone(),
                         body: procedure.block.clone().expect("a procedure has a body"),
                     });
                 }
@@ -466,20 +447,16 @@ fn read(text: &str) -> Document {
 }
 
 impl Document {
-    /// Returns the signals `reference` names: a group by its members, a
-    /// bus by its bits and a signal by itself.
+    /// Returns the signals a single name or group refers to.
     fn resolve(&self, reference: &str) -> Vec<String> {
         if let Some((_, members)) = self.groups.iter().find(|(name, _)| name == reference) {
             return members.clone();
         }
-        let signals = expand(reference);
-        for signal in &signals {
-            assert!(
-                self.signals.iter().any(|s| s.name == *signal),
-                "no signal {signal}"
-            );
-        }
-        signals
+        assert!(
+            self.signals.iter().any(|s| s.name == reference),
+            "no signal {reference}"
+        );
+        vec![reference.to_owned()]
     }
 
     /// Returns the waveforms of `signal` in the table called `table`,
@@ -507,58 +484,76 @@ impl Document {
     }
 }
 
-/// One vector as run: the table in force, when it starts, its period and
-/// its events on every signal, in ns from the start of the document.
+/// One vector as run: its table, start time and timed events in ns.
 #[derive(Clone, Debug)]
 struct Vector {
     table: String,
     start: i64,
-    period: i64,
     events: Vec<(String, i64, String)>,
 }
 
-/// Runs the statements of the document, expanding every procedure call
-/// with its arguments bound to its parameters, and returns the vectors in
-/// the order they run.
+/// Executes vectors with the current table and waveform assignments.
+/// A Call uses a fresh scope for both, with data bound by signal reference.
 fn execute(
     document: &Document,
     statements: &[Statement],
-    bindings: &HashMap<String, String>,
-    table: &mut String,
-    characters: &mut HashMap<String, char>,
+    mut bindings: HashMap<&str, String>,
     time: &mut i64,
     vectors: &mut Vec<Vector>,
 ) {
+    let mut table = "";
+    let mut characters = HashMap::new();
     for statement in statements {
         match statement.keyword().as_str() {
-            "w" => *table = statement.word(1).to_owned(),
+            "w" => table = statement.word(1),
             "v" => {
+                let first = characters.is_empty();
+                let mut assigned = HashMap::new();
                 for item in statement.block.as_ref().expect("a vector has a body") {
-                    let (reference, value) = item.assignment();
-                    let value = match value.strip_prefix('$') {
-                        Some(parameter) => {
-                            bindings.get(parameter).expect("a bound parameter").clone()
-                        }
-                        None => value.to_owned(),
-                    };
+                    let (reference, mut value) = item.waveform_data();
                     let signals = document.resolve(reference);
                     assert_eq!(
                         value.chars().count(),
                         signals.len(),
                         "{reference} = {value}"
                     );
-                    for (signal, character) in signals.iter().zip(value.chars()) {
-                        characters.insert(signal.clone(), character);
+                    if value.chars().all(|c| c == '#') {
+                        value = bindings
+                            .remove(reference)
+                            .expect("a Call assignment for each # group");
+                        assert_eq!(
+                            value.chars().count(),
+                            signals.len(),
+                            "{reference} = {value}"
+                        );
+                    }
+                    assert!(
+                        !value.contains('#'),
+                        "unresolved placeholder in {reference}"
+                    );
+                    for (signal, character) in signals.into_iter().zip(value.chars()) {
+                        assert!(
+                            assigned.insert(signal, character).is_none(),
+                            "one assignment per signal"
+                        );
                     }
                 }
+                if first {
+                    assert_eq!(
+                        assigned.len(),
+                        document.signals.len(),
+                        "the first vector initializes every signal"
+                    );
+                }
+                characters.extend(assigned);
                 let period = document
                     .tables
                     .iter()
-                    .find(|t| t.name == *table)
-                    .expect("a WaveformTable")
+                    .find(|t| t.name == table)
+                    .expect("select a WaveformTable before the first vector")
                     .period;
                 let mut events = Vec::new();
-                for (signal, character) in characters.iter() {
+                for (signal, character) in &characters {
                     let waveform = document
                         .waveforms(table, signal)
                         .iter()
@@ -567,47 +562,42 @@ fn execute(
                             panic!("no waveform {character} for {signal} in {table}")
                         });
                     for (offset, event) in &waveform.events {
+                        assert!((0..period).contains(offset), "event outside its period");
                         events.push((signal.clone(), *time + offset, event.clone()));
                     }
                 }
                 vectors.push(Vector {
-                    table: table.clone(),
+                    table: table.to_owned(),
                     start: *time,
-                    period,
                     events,
                 });
                 *time += period;
             }
-            "c" => {
+            "call" => {
+                assert_eq!(
+                    statement.words.len(),
+                    2,
+                    "Call followed by a procedure name"
+                );
                 let procedure = document
                     .procedures
                     .iter()
                     .find(|p| p.name == statement.word(1))
                     .expect("a procedure");
-                let arguments = statement.bare_words();
-                assert_eq!(
-                    arguments.len(),
-                    procedure.parameters.len(),
-                    "{}",
-                    procedure.name
-                );
-                let mut inner = bindings.clone();
-                for (parameter, argument) in procedure.parameters.iter().zip(arguments) {
-                    inner.insert(parameter.clone(), argument);
+                let mut arguments = HashMap::new();
+                for item in statement.block.iter().flatten() {
+                    let (name, data) = item.waveform_data();
+                    assert!(
+                        arguments.insert(name, data).is_none(),
+                        "duplicate Call assignment"
+                    );
                 }
-                execute(
-                    document,
-                    &procedure.body,
-                    &inner,
-                    table,
-                    characters,
-                    time,
-                    vectors,
-                );
+                execute(document, &procedure.body, arguments, time, vectors);
             }
-            other => panic!("`{other}` is not a pattern statement of the subset"),
+            other => panic!("invalid pattern statement {other}"),
         }
     }
+    assert!(bindings.is_empty(), "unused Call data: {bindings:?}");
 }
 
 /// Runs the document, pattern by pattern as its burst lists them, and
@@ -627,23 +617,13 @@ fn run(document: &Document) -> Vec<Vector> {
         document.burst, document.called_burst,
         "the exec calls the burst"
     );
-    let mut table = document.initial_table.clone();
-    let mut characters = HashMap::new();
     let mut time = 0;
     let mut vectors = Vec::new();
     for name in &document.burst_patterns {
         let block = blocks
             .get(name.as_str())
             .expect("the burst names a pattern");
-        execute(
-            document,
-            block,
-            &HashMap::new(),
-            &mut table,
-            &mut characters,
-            &mut time,
-            &mut vectors,
-        );
+        execute(document, block, HashMap::new(), &mut time, &mut vectors);
     }
     vectors
 }
@@ -654,9 +634,9 @@ fn driven_at(vectors: &[Vector], signal: &str, time: i64) -> Option<bool> {
     vectors
         .iter()
         .flat_map(|vector| vector.events.iter())
-        .filter(|(s, at, event)| s == signal && *at <= time && (event == "0" || event == "1"))
+        .filter(|(s, at, event)| s == signal && *at <= time && (event == "D" || event == "U"))
         .max_by_key(|(_, at, _)| *at)
-        .map(|(_, _, event)| event == "1")
+        .map(|(_, _, event)| event == "U")
 }
 
 /// A compare window the document opens on a signal.
@@ -669,51 +649,33 @@ struct Window {
     vector: usize,
 }
 
-/// Returns every compare window of `vectors`: a compare event opens one
-/// at its time, and the next event on the signal closes it, or the end of
-/// the vector does.
+/// Returns the windows opened by l/h and closed by X.
 fn windows(vectors: &[Vector]) -> Vec<Window> {
     let mut found = Vec::new();
     for (index, vector) in vectors.iter().enumerate() {
-        let mut signals: Vec<&String> = vector.events.iter().map(|(s, _, _)| s).collect();
-        signals.sort();
-        signals.dedup();
-        for signal in signals {
-            let mut events: Vec<(i64, &str)> = vector
-                .events
-                .iter()
-                .filter(|(s, _, _)| s == signal)
-                .map(|(_, at, event)| (*at, event.as_str()))
-                .collect();
-            events.sort_by_key(|(at, _)| *at);
-            let mut open: Option<(i64, bool)> = None;
-            for (at, event) in events {
-                let compare = match event {
-                    "L" => Some(false),
-                    "H" => Some(true),
-                    _ => None,
-                };
-                if let Some((start, value)) = open.take() {
-                    found.push(Window {
-                        signal: signal.clone(),
-                        open: start,
-                        close: at,
-                        value,
-                        vector: index,
-                    });
+        let mut active = HashMap::new();
+        for (signal, time, event) in &vector.events {
+            match event.as_str() {
+                "l" | "h" => assert!(active.insert(signal, (*time, event == "h")).is_none()),
+                "X" => {
+                    if let Some((open, value)) = active.remove(signal) {
+                        assert!(open < *time);
+                        found.push(Window {
+                            signal: signal.clone(),
+                            open,
+                            close: *time,
+                            value,
+                            vector: index,
+                        });
+                    }
                 }
-                open = compare.map(|value| (at, value));
-            }
-            if let Some((start, value)) = open {
-                found.push(Window {
-                    signal: signal.clone(),
-                    open: start,
-                    close: vector.start + vector.period,
-                    value,
-                    vector: index,
-                });
+                _ => {}
             }
         }
+        assert!(
+            active.is_empty(),
+            "a compare window must close within its vector"
+        );
     }
     found
 }
@@ -727,22 +689,27 @@ struct Edge {
 
 /// Returns the rising edges of `clock` among `vectors`, in time order.
 fn edges(vectors: &[Vector], clock: &str) -> Vec<Edge> {
-    let mut found: Vec<Edge> = vectors
-        .iter()
-        .enumerate()
-        .flat_map(|(index, vector)| {
-            vector
-                .events
-                .iter()
-                .filter(|(s, _, event)| s == clock && event == "01")
-                .map(move |(_, at, _)| Edge {
-                    time: *at,
-                    vector: index,
-                })
-        })
-        .collect();
-    found.sort_by_key(|edge| edge.time);
-    found
+    let mut edges = Vec::new();
+    let mut high = false;
+    for (index, vector) in vectors.iter().enumerate() {
+        for (signal, time, event) in &vector.events {
+            if signal == clock {
+                let next = match event.as_str() {
+                    "D" => false,
+                    "U" => true,
+                    other => panic!("invalid clock event {other}"),
+                };
+                if next && !high {
+                    edges.push(Edge {
+                        time: *time,
+                        vector: index,
+                    });
+                }
+                high = next;
+            }
+        }
+    }
+    edges
 }
 
 /// Splits `edges` into the maximal runs of consecutive edges whose scan
@@ -1171,7 +1138,9 @@ fn the_document_holds_the_blocks_of_the_subset_in_order() {
             "pattern",
         ]
     );
-    assert_eq!(document.initial_table, "dft_shift");
+    assert_eq!(document.timing_domain, "dft_timing");
+    assert_eq!(document.selected_timing, document.timing_domain);
+    assert_eq!(document.selected_scan, document.scan_domain);
     assert_eq!(document.called_burst, document.burst);
 
     let kinds: Vec<(&str, &str)> = document
@@ -1214,7 +1183,7 @@ fn the_document_holds_the_blocks_of_the_subset_in_order() {
         assert_eq!(chain.length, described.length());
         assert_eq!(chain.scan_in, format!("{SCAN_IN}[{}]", described.index()));
         assert_eq!(chain.scan_out, format!("{SCAN_OUT}[{}]", described.index()));
-        assert_eq!(chain.scan_enable, SCAN_EN);
+        assert_eq!(chain.clock, "clk");
     }
     let tables: Vec<&str> = document.tables.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(tables, ["dft_shift", "dft_at_speed"]);
@@ -1234,7 +1203,11 @@ fn the_document_holds_the_blocks_of_the_subset_in_order() {
             .find(|w| w.selector == 'P')
             .unwrap()
             .events,
-        vec![(5, "01".to_owned()), (7, "10".to_owned())]
+        vec![
+            (0, "D".to_owned()),
+            (5, "U".to_owned()),
+            (7, "D".to_owned())
+        ]
     );
     assert_eq!(
         document
@@ -1243,7 +1216,7 @@ fn the_document_holds_the_blocks_of_the_subset_in_order() {
             .find(|w| w.selector == 'P')
             .unwrap()
             .events,
-        vec![(0, "01".to_owned()), (1, "10".to_owned())]
+        vec![(0, "U".to_owned()), (1, "D".to_owned())]
     );
     let procedures: Vec<&str> = document
         .procedures
@@ -1251,18 +1224,6 @@ fn the_document_holds_the_blocks_of_the_subset_in_order() {
         .map(|p| p.name.as_str())
         .collect();
     assert_eq!(procedures, ["load_unload", "capture", "launch_capture"]);
-    assert_eq!(
-        document
-            .procedures
-            .iter()
-            .map(|p| p.parameters.clone())
-            .collect::<Vec<_>>(),
-        [
-            vec!["driven", "expected"],
-            vec!["expected"],
-            vec!["expected", "held"]
-        ]
-    );
     assert_eq!(
         document.burst_patterns,
         tests.iter().map(|t| t.name.clone()).collect::<Vec<_>>()
@@ -1351,11 +1312,11 @@ fn the_reader_recovers_every_pattern_from_the_document() {
     for vector in &vectors {
         for (signal, _, event) in &vector.events {
             if signal.starts_with(SCAN_IN) || signal == "p" || signal == "q" {
-                assert!(event == "0" || event == "1", "{signal} {event}");
+                assert!(event == "D" || event == "U", "{signal} {event}");
             }
             if signal == "io" {
                 assert!(
-                    matches!(event.as_str(), "0" | "1" | "L" | "H" | "X"),
+                    matches!(event.as_str(), "D" | "U" | "l" | "h" | "X"),
                     "{signal} {event}"
                 );
             }
@@ -1525,8 +1486,42 @@ fn the_reader_recovers_every_pattern_from_the_document() {
             let settle = &vectors[run[0].vector - 1];
             assert_eq!(settle.table, "dft_shift");
             assert_eq!(driven_at(&vectors, SCAN_EN, settle.start), Some(false));
-            assert!(!settle.events.iter().any(|(_, _, e)| e == "01"));
+            assert!(!settle
+                .events
+                .iter()
+                .any(|(signal, _, event)| signal == "clk" && event == "U"));
         }
+    }
+}
+
+#[test]
+fn a_final_single_capture_masks_the_inout_during_unload() {
+    let design = weave();
+    let stitched = stitch(&design, 2);
+    let test = weave_tests(&design, &stitched).remove(0);
+    assert_eq!(test.capture, Capture::Single);
+    assert_eq!(test.outputs[1], One);
+    let text = Stil::new(&stitched, vec![test]).unwrap().stil();
+    let (_, vectors, windows, timing) = timing(&text);
+
+    let capture = timing.captures[0][0];
+    let unload = &timing.shifts[1];
+    let io_windows: Vec<_> = windows
+        .iter()
+        .filter(|window| window.signal == "io")
+        .collect();
+    assert_eq!(io_windows.len(), 1);
+    assert_eq!(io_windows[0].vector, capture.vector);
+    assert!(io_windows[0].value && io_windows[0].close < capture.time);
+    let restore = &vectors[capture.vector + 1];
+    assert!(restore
+        .events
+        .iter()
+        .any(|(signal, _, event)| signal == "io" && event == "X"));
+    assert!(capture.vector + 1 < unload[0].vector);
+    assert_eq!(driven_at(&vectors, "io", capture.time), Some(true));
+    for edge in unload {
+        assert_eq!(driven_at(&vectors, "io", edge.time), Some(true));
     }
 }
 
@@ -1744,17 +1739,17 @@ fn a_name_that_needs_quotes_is_written_quoted() {
         .stil();
     assert!(text.contains("  \"in\" In;\n"), "{text}");
     assert!(text.contains("  \"x$1\" In;\n"), "{text}");
-    assert!(text.contains("  clk In;\n"), "{text}");
+    assert!(text.contains("  \"clk\" In;\n"), "{text}");
     assert!(
         text.contains("Pattern \"a name with spaces\" {\n"),
         "{text}"
     );
     assert!(
-        text.contains("PatList { \"a name with spaces\" }\n"),
+        text.contains("PatList {\n    \"a name with spaces\";\n  }\n"),
         "{text}"
     );
-    assert!(text.contains("  dft1_pi = '\"in\" \"x$1\"';\n"), "{text}");
-    assert!(text.contains("  dft1_io = 'dft_pi';\n"), "{text}");
+    assert!(text.contains("  dft1_pi = '\"in\" + \"x$1\"';\n"), "{text}");
+    assert!(text.contains("  dft1_io = '\"dft_pi\"';\n"), "{text}");
     let document = read(&text);
     let names: Vec<&str> = document.signals.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(
@@ -1781,7 +1776,7 @@ fn a_name_that_needs_quotes_is_written_quoted() {
         .groups
         .iter()
         .any(|(name, members)| name == "dft1_obs" && members == &["f", "dft_pi"]));
-    assert_eq!(document.initial_table, "dft1_shift");
+    assert_eq!(document.timing_domain, "dft1_timing");
     timing(&text);
 }
 
@@ -1807,6 +1802,37 @@ fn a_name_that_cannot_be_written_is_refused() {
         );
         assert!(std::error::Error::source(&error).is_none());
     }
+}
+
+#[test]
+fn duplicate_pattern_names_are_refused() {
+    let design = weave();
+    let stitched = stitch(&design, 2);
+    let test = weave_tests(&design, &stitched).remove(0);
+    let name = test.name.clone();
+    assert_eq!(
+        Stil::new(&stitched, vec![test.clone(), test]).unwrap_err(),
+        StilError::DuplicatePatternName { name }
+    );
+}
+
+#[test]
+fn an_oversize_signal_name_is_refused() {
+    let mut builder = DesignBuilder::new("wide_name");
+    let clk = input(&mut builder, "clk");
+    let name = "d".repeat(1023);
+    let d = input(&mut builder, &name);
+    let state = builder.net("state");
+    builder.add_flip_flop("state", d, state, Clock::rising(clk), Reset::None);
+    let design = build(builder);
+    let stitched = stitch(&design, 1);
+    assert_eq!(
+        Stil::new(&stitched, vec![]).unwrap_err(),
+        StilError::Name {
+            what: "signal",
+            name
+        }
+    );
 }
 
 #[test]
@@ -1985,7 +2011,10 @@ fn a_design_with_no_primary_output_writes_no_obs_group() {
     assert!(!text.contains("dft_obs"), "{text}");
     assert!(!text.contains("dft_po"), "{text}");
     assert!(!text.contains("dft_io"), "{text}");
-    assert!(text.contains("    C \"capture\";\n"), "{text}");
+    assert!(
+        text.contains("  Call \"capture\" {\n    dft_pi = 1;\n"),
+        "{text}"
+    );
     assert!(text.contains("  \"capture\" {\n"), "{text}");
     let document = read(&text);
     assert_eq!(document.groups.len(), 3);

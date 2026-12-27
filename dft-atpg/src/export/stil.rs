@@ -9,83 +9,64 @@
 //!
 //! # The subset written
 //!
-//! The document follows IEEE 1450-1999 (STIL 1.0), written from the
-//! published standard: the lexical conventions of clause 5 and the core
-//! constructs of clause 6, in this order: the `STIL` statement, `Header`,
-//! `Signals`, `SignalGroups`, `ScanStructures`, `Timing`, `PatternBurst`,
-//! `PatternExec`, `Procedures` and one `Pattern` block per scan test. The
-//! `ScanStructures` block and its `ScanChain` statements are the scan
-//! extension of the family, IEEE 1450.1. The pattern statements are `W`
-//! (select a `WaveformTable`), `V` (one vector) and `C` (call a
-//! procedure). Nothing else is written: no `History`, `Includes`,
-//! `MacroDefs`, `PatternBlock`, `Loop` or `Shift` statement, and no
-//! inheritance.
+//! The document uses IEEE 1450-1999 (STIL 1.0). The IEEE working group's
+//! [introductory grammar][bnf] and [clarifications][clarifications] describe
+//! the syntax and execution rules used here.
 //!
-//! | Block | What it holds |
-//! |---|---|
-//! | `Signals` | every port of the stitched design, in the order of its Verilog module: the primary inputs as `In`, with a net that is both a primary input and a primary output as `InOut`; the remaining primary outputs as `Out`; then `scan_in[0:N-1]` `In`, `scan_out[0:N-1]` `Out` and `scan_en` `In`, for `N` chains |
-//! | `SignalGroups` | `pi` (the capture inputs), `io` (the inouts), `po` (the outputs that are not inputs), `obs` (every primary output, in declaration order), `si` and `so` (the scan ports, chain 0 first). An empty group is not declared |
-//! | `ScanStructures` | one `ScanChain` per chain, with its `ScanLength`, `ScanIn`, `ScanOut` and `ScanEnable` |
-//! | `Timing` | the `WaveformTable`s `shift` and `at_speed` |
-//! | `PatternBurst` | the `PatList` of the patterns, in the order given |
-//! | `PatternExec` | the `Timing` in force at the start and the `PatternBurstCall` |
-//! | `Procedures` | `load_unload`, `capture` and `launch_capture` |
-//! | `Pattern` | the vectors of one scan test |
+//! | Construct | IEEE 1450-1999 clause | What is written |
+//! |---|---|---|
+//! | `STIL`, `Header` | 8, 9 | Version 1.0 and a deterministic title and source |
+//! | `Signals` | 6.8, 14 | Primary ports as `In`, `Out` or `InOut`, plus individual quoted `"scan_in[k]"` and `"scan_out[k]"` pins and `scan_en` |
+//! | `SignalGroups` | 6.14, 15 | Ordered signal expressions joined by `+`. The groups are `pi` (input only), `io` (inout), `po` (output only), `obs` (all primary outputs), `si` and `so`. Empty groups are omitted |
+//! | `ScanStructures` | 20 | One chain per scan chain with its length, serial ports and master clock. Vectors drive the active-high scan enable |
+//! | `Timing` | 18 | A timing domain with the `shift` and `at_speed` waveform tables |
+//! | `PatternExec`, `PatternBurst` | 16, 17 | The timing domain, the referenced burst, and its ordered `PatList` |
+//! | `W`, `V`, `Call` | 21–23 | Select a waveform table, apply a vector, or invoke a procedure |
+//! | `Procedures` | 24 | `load_unload`, `capture` and `launch_capture`. A call supplies waveform characters by signal or group, one character for each `#` in the body |
 //!
-//! A group, a table and the burst are named with the prefix `dft_`, or
-//! with the first of `dft1_`, `dft2_`, ... that no signal begins with.
-//! Blocks, tables, procedures, the burst and the patterns are named with
-//! double-quoted strings. A procedure takes parameters: a `$name` in its
-//! body stands for the actual argument of its call.
+//! [bnf]: https://grouper.ieee.org/groups/1450/dot0/bnf.pdf
+//! [clarifications]: https://grouper.ieee.org/groups/1450/dot0/1450_clarifications.pdf
+//!
+//! A group, table, timing or scan domain, and the burst use the prefix
+//! `dft_`, or the first of `dft1_`, `dft2_`, ... that no signal begins with.
 //!
 //! # Names
 //!
-//! A signal is written bare when it is an identifier, a letter or an
-//! underscore followed by letters, digits and underscores, that spells no
-//! keyword of the language, compared without regard to case; any other
-//! signal is written in double quotes, so a net called `x$1` or `in` is
-//! written `"x$1"` or `"in"`. A name that holds a double quote, a
-//! backslash or a control character cannot be written at all, quoted or
-//! not: [`Stil::new`] returns [`StilError::Name`] for it.
+//! User signal names and pattern names are double-quoted at every use.
+//! This also covers names reserved by STIL or containing punctuation such
+//! as `x$1`. Names must be nonempty printable ASCII, with no double
+//! quotes or backslashes. The quoted token must fit in 1024 characters.
+//! An unsupported name returns [`StilError::Name`].
 //!
 //! # Timing
 //!
-//! Every event is written `time event`, and the event characters are `0`
-//! and `1` (drive), `01` and `10` (a rise and a fall), `L` and `H`
-//! (compare low and high) and `X` (compare nothing). A compare window
-//! opens at its `L` or `H` event and closes at the next event on the
-//! signal. Signals hold their last waveform character from one vector to
-//! the next, so every vector states what it changes and the procedures
-//! mask what a shift must not observe.
+//! Waveform characters select blocks of timed events. `D` and `U` drive
+//! low and high. `l` and `h` start low and high compare windows, which
+//! end at an `X` (CompareUnknown) event. Compare events preserve the
+//! previously driven value, as described in the clarification to clause
+//! 18.4. Waveform selections inside a procedure are local to the call.
 //!
 //! | `WaveformTable` | `Period` | Clock `P` | Compare window |
 //! |---|---|---|---|
 //! | `shift` | `10ns` | rises at `5ns`, falls at `7ns` | `1ns` to `4ns`, before the edge |
 //! | `at_speed` | `4ns` | rises at `0ns`, falls at `1ns` | `2ns` to `3ns`, between two edges |
 //!
-//! The clock rests at 0. The assumptions are those of the Verilog bench,
-//! counted in nanoseconds where the bench counts time steps:
+//! The clock rests at 0. The assumptions follow the Verilog bench, with
+//! nanoseconds as its time steps:
 //!
-//! 1. **Load and unload.** Every shift edge comes from one call of
-//!    `load_unload`, which sets `scan_en` to 1 and pulses the clock in
-//!    the `shift` table. `scan_in` is driven at `0ns` and `scan_out` is
-//!    compared in the window before the edge, so cycle `t` of an unload
-//!    shows the state position `L - 1 - t` held at the capture. The
-//!    primary outputs are masked throughout.
-//! 2. **Capture.** `capture` sets `scan_en` to 0, compares the primary
-//!    outputs from `1ns` to `4ns` and clocks at `5ns`. No primary output
-//!    reads `scan_en`, so the window may open one nanosecond after it
-//!    falls.
-//! 3. **Launch on capture.** `launch_capture` first spends one `shift`
-//!    period with `scan_en` at 0 and no edge, so that the scan enable
-//!    settles before the launch, then selects `at_speed`: one pulse
-//!    launches at `0ns`, the primary outputs are compared from `2ns` to
-//!    `3ns` of the same period, and the pulse of the next period rises
-//!    `4ns` after the launch and captures. The launch-to-capture interval
-//!    is thus `4ns`, shorter than the shift period, as in the bench. The
-//!    primary inputs, driven since the start of the load, are held over
-//!    both edges. The vector of the capture edge masks the primary
-//!    outputs again, and the procedure selects `shift` before it returns.
+//! 1. **Load and unload.** A call to `load_unload` sets `scan_en`
+//!    to 1 and pulses the clock in the `shift` table. It drives `scan_in`
+//!    at `0ns` and compares `scan_out` before the edge. Primary
+//!    inputs, including inouts, receive their drive-only waveforms.
+//! 2. **Capture.** `capture` sets `scan_en` to 0, compares primary
+//!    outputs from `1ns` to `4ns` and clocks at `5ns`. A clock-low
+//!    vector then restores the compare masks.
+//! 3. **Launch on capture.** `launch_capture` gives `scan_en` one
+//!    `shift` period to settle at 0 before switching to `at_speed`.
+//!    The first clock pulse launches at `0ns`. The primary outputs
+//!    are compared from `2ns` to `3ns`, and the second pulse captures
+//!    at `4ns` with compares masked. The primary inputs hold their
+//!    drive across both edges.
 //!
 //! # Shifts
 //!
@@ -106,7 +87,8 @@
 //! `L` unload cycles compare those positions in that same order. A
 //! `Pattern` block holds the vectors of its load, which unload the
 //! pattern before it, and of its capture; the block of the last pattern
-//! also holds the final unload. Every `Pattern` block begins with a
+//! also holds the final unload. Each quoted scan pin is a scalar named
+//! for its bit on the stitched design. Every `Pattern` block begins with a
 //! vector that drives the capture inputs with `scan_en` at 1 and the
 //! clock at 0, so the inputs are in place from the start of the load and
 //! a synchronous reset is overridden by the shift, as in the bench.
@@ -119,23 +101,19 @@
 //! an event that opens no window. A don't care is for a response the
 //! pattern does not observe, not a tolerance for a wrong value.
 //!
-//! The load and the primary-input drives are always `0` or `1`. A net
-//! that is both a primary input and a primary output is an `InOut`, and
-//! its drive and its compare share one waveform, chosen by one character:
-//! `0` and `1` drive alone, `L` and `H` drive 0 or 1 and compare 0 or 1,
-//! `l` and `h` drive 1 or 0 and compare 0 or 1. The driver stays on
-//! while the window is open. The capture procedures take the characters
-//! of `obs` as their `expected` argument, so the drive and the comparison
-//! of an inout are both read off the waveform the character selects.
+//! The load and the primary-input drives use `0` and `1`. A port
+//! that is both a primary input and a primary output is an `InOut`.
+//! During capture it uses the same `L`, `H` and `X` compare waveforms as
+//! other outputs. Its driver holds the binary value set before capture,
+//! including when its comparison is masked.
 //!
 //! # Errors
 //!
 //! [`Stil::new`] returns the first [`StilError`] it finds: a signal name
-//! that cannot be written, a clock that is also a primary output, which
-//! the document could not clock and compare with one character, or a
-//! pattern that does not fit the design, as the [`PatternError`] the
-//! Verilog bench would return, under [`StilError::Pattern`]. A pattern
-//! name is checked before its dimensions.
+//! that cannot be written, a clock that is also a primary output, or a
+//! malformed pattern. Invalid or repeated names are checked before the
+//! pattern dimensions. Dimension and expectation errors wrap the same
+//! PatternError the Verilog bench returns.
 //!
 //! ```
 //! use dft_atpg::export::{Capture, Expect, Pattern, Stil};
@@ -165,106 +143,17 @@
 //! };
 //! let stil = Stil::new(&stitched, vec![pattern])?;
 //! assert_eq!(stil.patterns().len(), 1);
-//! assert!(stil.stil().contains("    C \"load_unload\" (1, X);\n"));
-//! assert!(stil.stil().contains("    C \"capture\" (H);\n"));
+//! assert!(stil.stil().contains("  Call \"load_unload\" {\n    dft_si = 1;"));
+//! assert!(stil.stil().contains("  Call \"capture\" {\n"));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+use std::collections::HashSet;
 use std::fmt::{self, Write};
 
 use super::testbench::{capture_inputs, check_vectors, clock, expected_bits};
 use super::{Capture, Expect, Pattern, PatternError};
 use crate::scan::{Stitched, SCAN_EN, SCAN_IN, SCAN_OUT};
-
-/// The keywords of IEEE 1450-1999 and of its scan extension that this
-/// exporter knows, in lowercase and in ascending order so that
-/// [`is_keyword`] can search them.
-const KEYWORDS: [&str; 84] = [
-    "ac",
-    "basebin",
-    "basedec",
-    "basehex",
-    "breakpoint",
-    "breakpoints",
-    "bypass",
-    "c",
-    "call",
-    "category",
-    "catgory",
-    "combinational",
-    "condition",
-    "date",
-    "dcset",
-    "environment",
-    "flopchanged",
-    "ground",
-    "header",
-    "history",
-    "iddq",
-    "in",
-    "include",
-    "includes",
-    "index",
-    "inherit",
-    "inout",
-    "length",
-    "load",
-    "loop",
-    "m",
-    "macro",
-    "macrodefs",
-    "marker",
-    "matchloop",
-    "out",
-    "parallelload",
-    "patlist",
-    "pattern",
-    "patternblock",
-    "patternburst",
-    "patternburstcall",
-    "patternexec",
-    "period",
-    "procedure",
-    "procedures",
-    "proctime",
-    "revision",
-    "scanchain",
-    "scanclock",
-    "scanclocks",
-    "scanenable",
-    "scanin",
-    "scanlength",
-    "scanmasterin",
-    "scanmasterout",
-    "scanout",
-    "scanset",
-    "scanstate",
-    "scanstructures",
-    "shift",
-    "signalgroups",
-    "signals",
-    "source",
-    "startupproc",
-    "stil",
-    "stop",
-    "subchains",
-    "subwaveforms",
-    "supply",
-    "termination",
-    "terminationproc",
-    "timeunit",
-    "timing",
-    "title",
-    "unload",
-    "user",
-    "userfields",
-    "v",
-    "virtual",
-    "w",
-    "waveforms",
-    "waveformtable",
-    "weight",
-];
 
 /// Why a list of [`Pattern`]s cannot be written as STIL for a stitched
 /// design.
@@ -274,16 +163,20 @@ pub enum StilError {
     /// A pattern does not fit the design: the problem the Verilog bench
     /// reports for it.
     Pattern(PatternError),
-    /// A signal or pattern name holds a double quote, a backslash or a
-    /// control character.
+    /// A signal or pattern name is outside the supported STIL spelling.
     Name {
         /// `signal` or `pattern`.
         what: &'static str,
         /// The name.
         name: String,
     },
-    /// The clock is also a primary output, so one character would have
-    /// to pulse the clock and to compare it in the same vector.
+    /// Two patterns have the same name in the burst.
+    DuplicatePatternName {
+        /// The shared name.
+        name: String,
+    },
+    /// The clock is also a primary output. This subset reserves the
+    /// clock waveform for driving the clock.
     ClockOutput {
         /// The clock net.
         clock: String,
@@ -296,11 +189,14 @@ impl fmt::Display for StilError {
             StilError::Pattern(error) => error.fmt(f),
             StilError::Name { what, name } => write!(
                 f,
-                "the {what} name {name:?} cannot be written in STIL: it holds a double quote, a backslash or a control character"
+                "the {what} name {name:?} cannot be written in STIL: expected 1 to 1022 printable ASCII characters without a double quote or backslash"
             ),
+            StilError::DuplicatePatternName { name } => {
+                write!(f, "the STIL pattern name {name:?} occurs more than once")
+            }
             StilError::ClockOutput { clock } => write!(
                 f,
-                "the clock `{clock}` is also a primary output, which STIL cannot pulse and compare in one vector"
+                "the clock `{clock}` is also a primary output; this STIL subset reserves its waveform for the clock drive"
             ),
         }
     }
@@ -321,17 +217,6 @@ impl From<PatternError> for StilError {
     }
 }
 
-/// One primary output of the stitched design, written as the document
-/// writes it: either an output alone or an inout, with its position among
-/// the primary inputs.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Output {
-    /// An output that is not an input.
-    Pure(String),
-    /// An output that is also a primary input, at `position` among them.
-    Inout(usize),
-}
-
 /// The ports of a stitched design as the document names them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Layout {
@@ -342,8 +227,8 @@ struct Layout {
     inputs: Vec<(String, bool)>,
     /// The position of the clock among the primary inputs.
     clock_position: usize,
-    /// Every primary output in declaration order.
-    outputs: Vec<Output>,
+    /// Every primary output in declaration order, and whether it is also an input.
+    outputs: Vec<(String, bool)>,
     /// The number of chains, which is the width of the scan ports.
     chains: usize,
     /// The prefix of every name the document gives itself.
@@ -375,14 +260,10 @@ impl Layout {
         let outputs = outputs
             .iter()
             .map(|&net| {
-                match stitched
-                    .original_inputs()
-                    .iter()
-                    .position(|&input| input == net)
-                {
-                    Some(position) => Ok(Output::Inout(position)),
-                    None => Ok(Output::Pure(signal_name(netlist.net_name(net))?)),
-                }
+                Ok((
+                    signal_name(netlist.net_name(net))?,
+                    stitched.original_inputs().contains(&net),
+                ))
             })
             .collect::<Result<Vec<_>, StilError>>()?;
         Ok(Self {
@@ -419,14 +300,6 @@ impl Layout {
         (0..self.inputs.len()).filter(|&position| self.inputs[position].1)
     }
 
-    /// Returns how many primary outputs are not inouts.
-    fn pure_output_count(&self) -> usize {
-        self.outputs
-            .iter()
-            .filter(|output| matches!(output, Output::Pure(_)))
-            .count()
-    }
-
     /// Returns the written names of the members of the group `what`, in
     /// the order of its characters.
     fn members(&self, what: &str) -> Vec<String> {
@@ -442,24 +315,15 @@ impl Layout {
             "po" => self
                 .outputs
                 .iter()
-                .filter_map(|output| match output {
-                    Output::Pure(name) => Some(name.clone()),
-                    Output::Inout(_) => None,
-                })
+                .filter(|(_, is_input)| !is_input)
+                .map(|(name, _)| name.clone())
                 .collect(),
-            "obs" => self
-                .outputs
-                .iter()
-                .map(|output| match output {
-                    Output::Pure(name) => name.clone(),
-                    Output::Inout(position) => self.inputs[*position].0.clone(),
-                })
-                .collect(),
+            "obs" => self.outputs.iter().map(|(name, _)| name.clone()).collect(),
             "si" => (0..self.chains)
-                .map(|k| format!("{SCAN_IN}[{k}]"))
+                .map(|chain| scan_pin(SCAN_IN, chain))
                 .collect(),
             "so" => (0..self.chains)
-                .map(|k| format!("{SCAN_OUT}[{k}]"))
+                .map(|chain| scan_pin(SCAN_OUT, chain))
                 .collect(),
             other => panic!("no group called {other}"),
         }
@@ -468,7 +332,28 @@ impl Layout {
     /// Returns the name of the group `what`, or `None` while the group
     /// would be empty.
     fn group(&self, what: &str) -> Option<String> {
-        (!self.members(what).is_empty()).then(|| self.name(what))
+        (self.group_width(what) != 0).then(|| self.name(what))
+    }
+
+    fn group_width(&self, what: &str) -> usize {
+        match what {
+            "pi" => self.pure_inputs().count(),
+            "io" => self.inouts().count(),
+            "po" => self
+                .outputs
+                .iter()
+                .filter(|(_, is_input)| !is_input)
+                .count(),
+            "obs" => self.outputs.len(),
+            "si" | "so" => self.chains,
+            other => panic!("no group called {other}"),
+        }
+    }
+
+    /// Fills every signal of a nonempty group with one waveform character.
+    fn fill(&self, what: &str, character: char) -> Option<Assignment> {
+        let width = self.group_width(what);
+        (width != 0).then(|| Assignment::new(self.name(what), character.to_string().repeat(width)))
     }
 }
 
@@ -493,7 +378,8 @@ impl<'a> Stil<'a> {
     /// written or a clock that is also a primary output, then
     /// [`PatternError::NoPatterns`] for an empty list, and then, in
     /// `patterns` from the first, [`StilError::Name`] for a pattern name
-    /// and the [`PatternError`] the Verilog bench returns, under
+    /// or [`StilError::DuplicatePatternName`]. Dimension and expectation
+    /// errors wrap the [`PatternError`] the Verilog bench returns, under
     /// [`StilError::Pattern`]: [`PatternError::ChainCount`] or
     /// [`PatternError::ChainLength`] for the `load` and then the
     /// `response`, then [`PatternError::InputCount`],
@@ -506,9 +392,15 @@ impl<'a> Stil<'a> {
         let map = stitched.chain_map();
         let inputs = capture_inputs(stitched).len();
         let outputs = stitched.original_outputs().len();
+        let mut names = HashSet::new();
         for (pattern, details) in patterns.iter().enumerate() {
             let name = details.name.as_str();
-            quoted(name, "pattern")?;
+            check_name(name, "pattern")?;
+            if !names.insert(name) {
+                return Err(StilError::DuplicatePatternName {
+                    name: name.to_owned(),
+                });
+            }
             check_vectors("load", &details.load, map, pattern, name)?;
             check_vectors("response", &details.response, map, pattern, name)?;
             if details.inputs.len() != inputs {
@@ -565,23 +457,16 @@ impl<'a> Stil<'a> {
 
     /// Appends the `STIL` statement, a comment and the `Header` block.
     fn write_header(&self, out: &mut String) {
-        let module = self.stitched.design().module();
-        line(
-            out,
-            format_args!(
-                "STIL 1.0;\n\
-                 // Scan patterns written by dft-atpg: IEEE 1450-1999 with the ScanStructures of IEEE 1450.1.\n\
-                 // The shift period is 10ns and the launch-to-capture interval 4ns. Shift j unloads the\n\
-                 // response of pattern j - 1 while it loads pattern j.\n\
-                 Header {{\n  Title \"Scan patterns for {module}\";\n  Source \"dft-atpg\";\n}}\n"
-            ),
+        out.push_str(
+            "STIL 1.0;\n\
+             // Shift j unloads the response of pattern j - 1 while it loads pattern j.\n\
+             Header {\n  Title \"Scan patterns\";\n  Source \"dft-atpg\";\n}\n",
         );
     }
 
     /// Appends the `Signals` block.
     fn write_signals(&self, out: &mut String) {
         let layout = &self.layout;
-        let last = layout.chains - 1;
         out.push_str("Signals {\n");
         for (name, is_output) in &layout.inputs {
             let kind = if *is_output { "InOut" } else { "In" };
@@ -590,24 +475,23 @@ impl<'a> Stil<'a> {
         for name in layout.members("po") {
             line(out, format_args!("  {name} Out;\n"));
         }
-        line(
-            out,
-            format_args!(
-                "  {SCAN_IN}[0:{last}] In;\n  {SCAN_OUT}[0:{last}] Out;\n  {SCAN_EN} In;\n"
-            ),
-        );
-        out.push_str("}\n");
+        for chain in 0..layout.chains {
+            line(out, format_args!("  {} In;\n", scan_pin(SCAN_IN, chain)));
+        }
+        for chain in 0..layout.chains {
+            line(out, format_args!("  {} Out;\n", scan_pin(SCAN_OUT, chain)));
+        }
+        line(out, format_args!("  {SCAN_EN} In;\n}}\n"));
     }
 
     /// Appends the `SignalGroups` block, without an empty group.
     fn write_groups(&self, out: &mut String) {
         out.push_str("SignalGroups {\n");
         for what in ["pi", "io", "po", "si", "so", "obs"] {
-            if let Some(name) = self.layout.group(what) {
-                line(
-                    out,
-                    format_args!("  {name} = '{}';\n", self.layout.members(what).join(" ")),
-                );
+            let members = self.layout.members(what);
+            if !members.is_empty() {
+                let name = self.layout.name(what);
+                line(out, format_args!("  {name} = '{}';\n", members.join(" + ")));
             }
         }
         out.push_str("}\n");
@@ -616,14 +500,17 @@ impl<'a> Stil<'a> {
     /// Appends the `ScanStructures` block: one chain per chain of the
     /// map, with its length and its ports.
     fn write_scan_structures(&self, out: &mut String) {
-        out.push_str("ScanStructures {\n");
+        line(
+            out,
+            format_args!("ScanStructures \"{}\" {{\n", self.layout.name("scan")),
+        );
         for chain in self.stitched.chain_map().chains() {
             let index = chain.index();
             line(
                 out,
                 format_args!(
-                    "  ScanChain \"chain_{index}\" {{\n    ScanLength {};\n    ScanIn {SCAN_IN}[{index}];\n    ScanOut {SCAN_OUT}[{index}];\n    ScanEnable {SCAN_EN};\n  }}\n",
-                    chain.length()
+                    "  ScanChain \"chain_{index}\" {{\n    ScanLength {};\n    ScanIn {};\n    ScanOut {};\n    ScanMasterClock {};\n  }}\n",
+                    chain.length(), scan_pin(SCAN_IN, index), scan_pin(SCAN_OUT, index), self.layout.clock
                 ),
             );
         }
@@ -632,7 +519,10 @@ impl<'a> Stil<'a> {
 
     /// Appends the `Timing` block with its two `WaveformTable`s.
     fn write_timing(&self, out: &mut String) {
-        out.push_str("Timing {\n");
+        line(
+            out,
+            format_args!("Timing \"{}\" {{\n", self.layout.name("timing")),
+        );
         self.write_table(out, "shift", "10ns", ("5ns", "7ns"), ("1ns", "4ns"));
         self.write_table(out, "at_speed", "4ns", ("0ns", "1ns"), ("2ns", "3ns"));
         out.push_str("}\n");
@@ -657,15 +547,16 @@ impl<'a> Stil<'a> {
                 layout.name(what)
             ),
         );
+        let mut pulse = vec![(rise, "U"), (fall, "D")];
+        if rise != "0ns" {
+            pulse.insert(0, ("0ns", "D"));
+        }
         waveforms(
             out,
             &layout.clock,
-            &[
-                ("0", vec![("0ns", "0")]),
-                ("P", vec![(rise, "01"), (fall, "10")]),
-            ],
+            &[("0", vec![("0ns", "D")]), ("P", pulse)],
         );
-        let driven = [("0", vec![("0ns", "0")]), ("1", vec![("0ns", "1")])];
+        let driven = [("0", vec![("0ns", "D")]), ("1", vec![("0ns", "U")])];
         waveforms(out, SCAN_EN, &driven);
         waveforms(out, &layout.name("si"), &driven);
         waveforms(out, &layout.name("so"), &compared(open, close));
@@ -674,7 +565,7 @@ impl<'a> Stil<'a> {
         }
         if let Some(io) = layout.group("io") {
             let mut all: Vec<(&str, Vec<(&str, &str)>)> = driven.to_vec();
-            all.extend(composites(open, close));
+            all.extend(compared(open, close));
             waveforms(out, &io, &all);
         }
         if let Some(po) = layout.group("po") {
@@ -683,165 +574,121 @@ impl<'a> Stil<'a> {
         out.push_str("    }\n  }\n");
     }
 
-    /// Appends the `PatternBurst` block with the patterns in order, and
-    /// the `PatternExec` block that starts on the `shift` table.
+    /// Appends the burst and its binding to the scan and timing domains.
     fn write_burst(&self, out: &mut String) {
-        let layout = &self.layout;
-        let burst = layout.name("burst");
-        let shift = layout.name("shift");
-        let names: Vec<String> = self
-            .patterns
-            .iter()
-            .map(|pattern| format!("\"{}\"", pattern.name))
-            .collect();
+        let burst = self.layout.name("burst");
+        let scan = self.layout.name("scan");
+        let timing = self.layout.name("timing");
         line(
             out,
             format_args!(
-                "PatternBurst \"{burst}\" {{\n  PatList {{ {} }}\n}}\n",
-                names.join(" ")
+                "PatternBurst \"{burst}\" {{\n  ScanStructures \"{scan}\";\n  PatList {{\n"
             ),
         );
+        for pattern in &self.patterns {
+            line(out, format_args!("    \"{}\";\n", pattern.name));
+        }
         line(
             out,
             format_args!(
-                "PatternExec {{\n  Timing \"{shift}\";\n  PatternBurstCall \"{burst}\";\n}}\n"
+                "  }}\n}}\nPatternExec {{\n  Timing \"{timing}\";\n  PatternBurst \"{burst}\";\n}}\n"
             ),
         );
     }
 
-    /// Appends the `Procedures` block.
+    /// Appends the shift and capture procedures. Each first vector
+    /// specifies every port, including those substituted by its call.
     fn write_procedures(&self, out: &mut String) {
         let layout = &self.layout;
-        let clock = layout.clock.as_str();
-        let (si, so) = (layout.name("si"), layout.name("so"));
-        let (io, po, obs) = (layout.group("io"), layout.group("po"), layout.group("obs"));
-        let scan_masks = "X".repeat(layout.chains);
-        let output_masks = "X".repeat(layout.pure_output_count());
+        let clock = &layout.clock;
+        let shift = layout.name("shift");
+        let at_speed = layout.name("at_speed");
 
         out.push_str("Procedures {\n");
-        let mut items = vec![
-            format!("{clock} = P"),
-            format!("{SCAN_EN} = 1"),
-            format!("{si} = $driven"),
-            format!("{so} = $expected"),
-        ];
-        if let Some(po) = &po {
-            items.push(format!("{po} = {output_masks}"));
-        }
         line(
             out,
-            format_args!("  \"load_unload\" (driven, expected) {{\n"),
+            format_args!("  \"load_unload\" {{\n    W \"{shift}\";\n"),
         );
-        vector(out, "    ", &items);
+        let mut shift_cycle = vec![Assignment::new(clock, "P"), Assignment::new(SCAN_EN, "1")];
+        shift_cycle.extend(
+            ["si", "so", "pi", "io"]
+                .into_iter()
+                .filter_map(|group| layout.fill(group, '#')),
+        );
+        shift_cycle.extend(layout.fill("po", 'X'));
+        assignments(out, "    ", "V", &shift_cycle);
         out.push_str("  }\n");
 
-        let mut items = vec![
-            format!("{SCAN_EN} = 0"),
-            format!("{so} = {scan_masks}"),
-            format!("{clock} = P"),
-        ];
-        if let Some(obs) = &obs {
-            items.push(format!("{obs} = $expected"));
-        }
-        let parameters = obs.as_ref().map(|_| " (expected)").unwrap_or("");
-        line(out, format_args!("  \"capture\"{parameters} {{\n"));
-        vector(out, "    ", &items);
+        let mut functional = vec![Assignment::new(SCAN_EN, "0")];
+        functional.extend(layout.fill("si", '0'));
+        functional.extend(layout.fill("so", 'X'));
+        functional.extend(layout.fill("pi", '#'));
+        let mut sample = vec![Assignment::new(clock, "P")];
+        sample.extend(layout.fill("obs", '#'));
+        let mut masked = vec![Assignment::new(clock, "0")];
+        masked.extend(layout.fill("obs", 'X'));
+
+        line(out, format_args!("  \"capture\" {{\n    W \"{shift}\";\n"));
+        let single = functional
+            .iter()
+            .chain(&sample)
+            .cloned()
+            .collect::<Vec<_>>();
+        assignments(out, "    ", "V", &single);
+        assignments(out, "    ", "V", &masked);
         out.push_str("  }\n");
 
-        let mut parameters = Vec::new();
-        if obs.is_some() {
-            parameters.push("expected");
-        }
-        if io.is_some() {
-            parameters.push("held");
-        }
-        let parameters = if parameters.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", parameters.join(", "))
-        };
-        let settle = vec![
-            format!("{SCAN_EN} = 0"),
-            format!("{so} = {scan_masks}"),
-            format!("{clock} = 0"),
-        ];
-        let mut launch = vec![format!("{clock} = P")];
-        if let Some(obs) = &obs {
-            launch.push(format!("{obs} = $expected"));
-        }
-        let mut capture = vec![format!("{clock} = P")];
-        if let Some(po) = &po {
-            capture.push(format!("{po} = {output_masks}"));
-        }
-        if let Some(io) = &io {
-            capture.push(format!("{io} = $held"));
-        }
-        line(out, format_args!("  \"launch_capture\"{parameters} {{\n"));
-        vector(out, "    ", &settle);
         line(
             out,
-            format_args!("    W \"{}\";\n", layout.name("at_speed")),
+            format_args!("  \"launch_capture\" {{\n    W \"{shift}\";\n"),
         );
-        vector(out, "    ", &launch);
-        vector(out, "    ", &capture);
-        line(
-            out,
-            format_args!("    W \"{}\";\n  }}\n", layout.name("shift")),
-        );
-        out.push_str("}\n");
+        functional.extend(masked);
+        assignments(out, "    ", "V", &functional);
+        line(out, format_args!("    W \"{at_speed}\";\n"));
+        assignments(out, "    ", "V", &sample);
+        let mut latch = vec![Assignment::new(clock, "P")];
+        latch.extend(layout.fill("obs", 'X'));
+        assignments(out, "    ", "V", &latch);
+        out.push_str("  }\n}\n");
     }
 
-    /// Appends one `Pattern` block per pattern, the last with the final
+    /// Appends one Pattern block per pattern, the last with the final
     /// unload.
     fn write_patterns(&self, out: &mut String) {
         let layout = &self.layout;
-        let clock = layout.clock.as_str();
-        let output_masks = "X".repeat(layout.pure_output_count());
-        let scan_masks = "X".repeat(layout.chains);
+        let clock = &layout.clock;
+        let shift = layout.name("shift");
+        let mut previous = None;
         for (index, pattern) in self.patterns.iter().enumerate() {
-            line(out, format_args!("Pattern \"{}\" {{\n", pattern.name));
-            line(out, format_args!("  W \"{}\";\n", layout.name("shift")));
-            let mut items = vec![format!("{clock} = 0"), format!("{SCAN_EN} = 1")];
-            if let Some(pi) = layout.group("pi") {
-                items.push(format!("{pi} = {}", self.driven(pattern, "pi")));
-            }
-            if let Some(io) = layout.group("io") {
-                items.push(format!("{io} = {}", self.driven(pattern, "io")));
-            }
-            if let Some(po) = layout.group("po") {
-                items.push(format!("{po} = {output_masks}"));
-            }
-            items.push(format!("{} = {scan_masks}", layout.name("so")));
-            vector(out, "  ", &items);
+            line(
+                out,
+                format_args!("Pattern \"{}\" {{\n  W \"{shift}\";\n", pattern.name),
+            );
+            let pi = self.input_assignment(pattern, "pi");
+            let io = self.input_assignment(pattern, "io");
+            let inputs: Vec<_> = pi.iter().chain(&io).cloned().collect();
+            let mut setup = vec![Assignment::new(clock, "0"), Assignment::new(SCAN_EN, "1")];
+            setup.extend(inputs.iter().cloned());
+            setup.extend(layout.fill("si", '0'));
+            setup.extend(layout.fill("so", 'X'));
+            setup.extend(layout.fill("po", 'X'));
+            assignments(out, "  ", "V", &setup);
 
-            self.write_shift(out, index, Some(pattern), index.checked_sub(1));
-            match pattern.capture {
-                Capture::Single => {
-                    let expected = layout
-                        .group("obs")
-                        .map(|_| format!(" ({})", self.expected(pattern)))
-                        .unwrap_or_default();
-                    line(out, format_args!("    C \"capture\"{expected};\n"));
-                }
-                Capture::LaunchOnCapture => {
-                    let mut arguments = Vec::new();
-                    if layout.group("obs").is_some() {
-                        arguments.push(self.expected(pattern));
-                    }
-                    if layout.group("io").is_some() {
-                        arguments.push(self.driven(pattern, "io"));
-                    }
-                    let arguments = if arguments.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" ({})", arguments.join(", "))
-                    };
-                    line(out, format_args!("    C \"launch_capture\"{arguments};\n"));
-                }
+            self.write_shift(out, index, Some(pattern), previous, &inputs);
+            let procedure = match pattern.capture {
+                Capture::Single => "capture",
+                Capture::LaunchOnCapture => "launch_capture",
+            };
+            let mut arguments: Vec<_> = pi.into_iter().collect();
+            if let Some(obs) = layout.group("obs") {
+                let expected: String = pattern.outputs.iter().copied().map(compare).collect();
+                arguments.push(Assignment::new(obs, expected));
             }
+            assignments(out, "  ", &format!("Call \"{procedure}\""), &arguments);
             if index + 1 == self.patterns.len() {
-                self.write_shift(out, index + 1, None, Some(index));
+                self.write_shift(out, index + 1, None, Some(pattern), &inputs);
             }
+            previous = Some(pattern);
             out.push_str("}\n");
         }
     }
@@ -854,11 +701,11 @@ impl<'a> Stil<'a> {
         out: &mut String,
         index: usize,
         load: Option<&Pattern>,
-        unload: Option<usize>,
+        unload: Option<&Pattern>,
+        inputs: &[Assignment],
     ) {
         let map = self.stitched.chain_map();
         let shifts = map.shift_cycles();
-        let unload = unload.map(|pattern| &self.patterns[pattern]);
         let comment = match (load, unload) {
             (Some(load), Some(unload)) => format!(
                 "the response of \"{}\" and the load of \"{}\"",
@@ -887,53 +734,67 @@ impl<'a> Stil<'a> {
                     _ => 'X',
                 });
             }
-            line(
-                out,
-                format_args!("    C \"load_unload\" ({driven}, {expected});\n"),
-            );
+            let mut arguments = vec![
+                Assignment::new(self.layout.name("si"), driven),
+                Assignment::new(self.layout.name("so"), expected),
+            ];
+            arguments.extend(inputs.iter().cloned());
+            assignments(out, "  ", "Call \"load_unload\"", &arguments);
         }
     }
 
-    /// Returns the characters the setup vector of `pattern` drives on the
-    /// group `what`, `pi` or `io`.
-    fn driven(&self, pattern: &Pattern, what: &str) -> String {
+    /// Returns a binary drive assignment for the chosen input group.
+    fn input_assignment(&self, pattern: &Pattern, what: &str) -> Option<Assignment> {
         let layout = &self.layout;
-        let positions: Vec<usize> = match what {
+        let positions: Vec<_> = match what {
             "pi" => layout.pure_inputs().collect(),
             "io" => layout.inouts().collect(),
             other => panic!("no driven group called {other}"),
         };
-        positions
+        let bits: String = positions
             .iter()
             .map(|&position| bit(pattern.inputs[layout.capture_position(position)]))
-            .collect()
-    }
-
-    /// Returns the characters of `obs` for `pattern`: an `L`, `H` or `X`
-    /// per output that is not an inout, and the composite character of
-    /// each inout, from its input bit and its expected bit.
-    fn expected(&self, pattern: &Pattern) -> String {
-        let layout = &self.layout;
-        layout
-            .outputs
-            .iter()
-            .enumerate()
-            .map(|(output, port)| match port {
-                Output::Pure(_) => compare(pattern.outputs[output]),
-                Output::Inout(position) => composite(
-                    pattern.inputs[layout.capture_position(*position)],
-                    pattern.outputs[output],
-                ),
-            })
-            .collect()
+            .collect();
+        (!bits.is_empty()).then(|| Assignment::new(layout.name(what), bits))
     }
 }
 
-/// Appends one `V` block of `items` at `indent`.
-fn vector(out: &mut String, indent: &str, items: &[String]) {
-    line(out, format_args!("{indent}V {{\n"));
+#[derive(Clone)]
+struct Assignment {
+    reference: String,
+    data: String,
+}
+
+impl Assignment {
+    fn new(reference: impl Into<String>, data: impl Into<String>) -> Self {
+        Self {
+            reference: reference.into(),
+            data: data.into(),
+        }
+    }
+}
+
+/// Appends a vector or procedure call with its signal assignments.
+fn assignments(out: &mut String, indent: &str, statement: &str, items: &[Assignment]) {
+    if items.is_empty() {
+        line(out, format_args!("{indent}{statement};\n"));
+        return;
+    }
+    line(out, format_args!("{indent}{statement} {{\n"));
     for item in items {
-        line(out, format_args!("{indent}  {item};\n"));
+        let Assignment { reference, data } = item;
+        line(out, format_args!("{indent}  {reference} ="));
+        // STIL limits a single token to 1024 characters.
+        for chunk in data.as_bytes().chunks(1024) {
+            line(
+                out,
+                format_args!(
+                    " {}",
+                    std::str::from_utf8(chunk).expect("waveform characters are ASCII")
+                ),
+            );
+        }
+        out.push_str(";\n");
     }
     line(out, format_args!("{indent}}}\n"));
 }
@@ -942,51 +803,23 @@ fn vector(out: &mut String, indent: &str, items: &[String]) {
 /// compare windows run from `open` to `close`.
 fn compared<'a>(open: &'a str, close: &'a str) -> Vec<(&'static str, Vec<(&'a str, &'a str)>)> {
     vec![
-        ("L", vec![(open, "L"), (close, "X")]),
-        ("H", vec![(open, "H"), (close, "X")]),
+        ("L", vec![(open, "l"), (close, "X")]),
+        ("H", vec![(open, "h"), (close, "X")]),
         ("X", vec![("0ns", "X")]),
     ]
 }
 
-/// Returns the composite waveform entries of an inout in a table whose
-/// compare windows run from `open` to `close`.
-fn composites<'a>(open: &'a str, close: &'a str) -> Vec<(&'static str, Vec<(&'a str, &'a str)>)> {
-    vec![
-        ("L", vec![("0ns", "0"), (open, "L"), (close, "X")]),
-        ("H", vec![("0ns", "1"), (open, "H"), (close, "X")]),
-        ("l", vec![("0ns", "1"), (open, "L"), (close, "X")]),
-        ("h", vec![("0ns", "0"), (open, "H"), (close, "X")]),
-    ]
-}
-
-/// Appends the waveforms of `owner`: each selector, then its events, a
-/// later event of the same waveform on its own line.
+/// Appends each waveform character and its timed event block.
 fn waveforms(out: &mut String, owner: &str, entries: &[(&str, Vec<(&str, &str)>)]) {
-    let mut body = String::new();
+    line(out, format_args!("      {owner} {{\n"));
     for (selector, events) in entries {
-        for (index, (time, event)) in events.iter().enumerate() {
-            match index {
-                0 => line(
-                    &mut body,
-                    format_args!("        {selector} '{time}' {event};\n"),
-                ),
-                _ => line(&mut body, format_args!("        '{time}' {event};\n")),
-            }
+        line(out, format_args!("        {selector} {{"));
+        for (time, event) in events {
+            line(out, format_args!(" '{time}' {event};"));
         }
+        out.push_str(" }\n");
     }
-    line(out, format_args!("      {owner} {{\n{body}      }}\n"));
-}
-
-/// Returns the composite character of an inout driven with `bit` and
-/// expected to show `expected`: its drive alone for a don't care.
-fn composite(bit: bool, expected: Expect) -> char {
-    match (bit, expected) {
-        (_, Expect::DontCare) => drive(bit),
-        (false, Expect::Zero) => 'L',
-        (true, Expect::One) => 'H',
-        (true, Expect::Zero) => 'l',
-        (false, Expect::One) => 'h',
-    }
+    out.push_str("      }\n");
 }
 
 /// Returns `1` or `0` for `bit`.
@@ -1004,15 +837,6 @@ fn compare(expected: Expect) -> char {
         Expect::Zero => 'L',
         Expect::One => 'H',
         Expect::DontCare => 'X',
-    }
-}
-
-/// Returns `1` or `0` for `bit`.
-fn drive(value: bool) -> char {
-    if value {
-        '1'
-    } else {
-        '0'
     }
 }
 
@@ -1037,62 +861,30 @@ fn prefix(stitched: &Stitched) -> String {
         .expect("the candidates never run out")
 }
 
-/// Returns `name` as the document writes a signal: bare when it is an
-/// identifier that spells no keyword, and in double quotes otherwise.
-fn signal_name(name: &str) -> Result<String, StilError> {
-    writable(name)
-        .then(|| {
-            if is_plain(name) {
-                name.to_owned()
-            } else {
-                format!("\"{name}\"")
-            }
-        })
-        .ok_or(StilError::Name {
-            what: "signal",
-            name: name.to_owned(),
-        })
+/// Returns the scalar STIL name of one bit of a Verilog scan port.
+fn scan_pin(port: &str, chain: usize) -> String {
+    format!("\"{port}[{chain}]\"")
 }
 
-/// Returns `name` in double quotes.
-fn quoted(name: &str, what: &'static str) -> Result<String, StilError> {
-    writable(name)
-        .then(|| format!("\"{name}\""))
-        .ok_or(StilError::Name {
+/// Quotes a user-supplied port name at both declaration and use.
+fn signal_name(name: &str) -> Result<String, StilError> {
+    check_name(name, "signal")?;
+    Ok(format!("\"{name}\""))
+}
+
+fn check_name(name: &str, what: &'static str) -> Result<(), StilError> {
+    if name.is_empty()
+        || name.len() > 1022
+        || !name
+            .bytes()
+            .all(|byte| (b' '..=b'~').contains(&byte) && !matches!(byte, b'"' | b'\\'))
+    {
+        return Err(StilError::Name {
             what,
             name: name.to_owned(),
-        })
-}
-
-/// Returns `true` if `name` holds no double quote, backslash or control
-/// character.
-fn writable(name: &str) -> bool {
-    !name
-        .chars()
-        .any(|character| character == '"' || character == '\\' || character.is_control())
-}
-
-/// Returns `true` if `name` is a plain signal name: an identifier that
-/// spells no keyword of the language.
-fn is_plain(name: &str) -> bool {
-    is_identifier(name) && !is_keyword(name)
-}
-
-/// Returns `true` if `name` is an identifier as IEEE 1450-1999 defines
-/// one: a letter or an underscore, then letters, digits and underscores.
-fn is_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|rest| rest.is_ascii_alphanumeric() || rest == '_')
-}
-
-/// Returns `true` if `name` spells a keyword of [`KEYWORDS`], compared
-/// without regard to case.
-fn is_keyword(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    KEYWORDS.binary_search(&lower.as_str()).is_ok()
+        });
+    }
+    Ok(())
 }
 
 /// Appends one formatted line to `out`, which cannot fail on a `String`.
