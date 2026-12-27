@@ -10,6 +10,17 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-27
+
+- **PR #116**: fault: collapse equivalent transition faults
+- **PR #111**: refactor(atpg): reuse the validated chain mapping in launch-on-shift replay
+- **PR #109**: feat(export): write scan patterns as IEEE 1450 STIL
+- **PR #108**: atpg: generate launch-on-shift transition tests with PODEM and the SAT fallback
+- **Issue #114** (closed): Collapse equivalent transition faults
+- **Issue #110** (closed): Reuse validated scan-chain mapping in launch-on-shift verification
+- **Issue #107** (closed): Write scan patterns as IEEE 1450 STIL
+- **Issue #106** (closed): Generate launch-on-shift transition tests with PODEM and the SAT fallback
+
 ### 2026-12-26
 
 - **PR #104**: test(sat): reuse the shared netlist helpers in the miter unit tests
