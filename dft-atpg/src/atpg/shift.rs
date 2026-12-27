@@ -103,7 +103,6 @@ pub enum ShiftOutcome {
 /// [`Design`], with the chain order of its [`Stitched`] copy.
 pub struct ShiftAtpg<'a> {
     design: &'a Design,
-    stitched: &'a Stitched,
     sources: Vec<Source>,
     chains: usize,
     podem_limits: podem::Limits,
@@ -122,10 +121,9 @@ impl<'a> ShiftAtpg<'a> {
     /// [`LaunchOnShiftSimulator::new`](crate::sim::LaunchOnShiftSimulator::new)
     /// returns: a flip-flop with a reset, or a chain map that does not fit
     /// the design.
-    pub fn new(design: &'a Design, stitched: &'a Stitched) -> Result<Self, LaunchOnShiftError> {
+    pub fn new(design: &'a Design, stitched: &Stitched) -> Result<Self, LaunchOnShiftError> {
         Ok(Self {
             design,
-            stitched,
             sources: sources(design, stitched)?,
             chains: stitched.chain_map().num_chains(),
             podem_limits: podem::Limits::none(),
@@ -180,11 +178,12 @@ impl<'a> ShiftAtpg<'a> {
         match outcome {
             Outcome::Detected(pattern) => {
                 let test = test(self.netlist(), &pattern);
-                let mut simulator =
-                    LaunchOnShiftSimulator::with_faults(self.design, self.stitched, [fault])
-                        .expect(
-                            "the chains fit the design, as checked when the generator was created",
-                        );
+                let mut simulator = LaunchOnShiftSimulator::with_sources(
+                    self.netlist(),
+                    self.sources.clone(),
+                    self.chains,
+                    [fault],
+                );
                 match simulator.simulate(slice::from_ref(&test)) {
                     Ok(_) if simulator.detected(fault) => ShiftOutcome::Detected(test),
                     _ => ShiftOutcome::Aborted(Aborted::UnverifiedModel),

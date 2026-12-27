@@ -266,12 +266,37 @@ impl<'a> LaunchOnShiftSimulator<'a> {
         stitched: &Stitched,
         worklist: Worklist<'a>,
     ) -> Result<Self, LaunchOnShiftError> {
-        Ok(Self {
-            launch: FaultSimulator::with_faults(worklist.netlist, []),
-            sources: sources(design, stitched)?,
-            chains: stitched.chain_map().num_chains(),
+        Ok(Self::assemble(
+            sources(design, stitched)?,
+            stitched.chain_map().num_chains(),
             worklist,
-        })
+        ))
+    }
+
+    /// Creates a simulator for `faults` of the netlist before scan, in raw
+    /// fault order and without repeats, from the frame-1 `sources` of its
+    /// scan cells that [`sources`] lists for a chain map that fits, and
+    /// the number of chains. The chain map is not checked again.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a fault names a site outside the netlist.
+    pub(crate) fn with_sources(
+        netlist: &'a Netlist,
+        sources: Vec<Source>,
+        chains: usize,
+        faults: impl IntoIterator<Item = TransitionFault>,
+    ) -> Self {
+        Self::assemble(sources, chains, Worklist::chosen(netlist, faults))
+    }
+
+    fn assemble(sources: Vec<Source>, chains: usize, worklist: Worklist<'a>) -> Self {
+        Self {
+            launch: FaultSimulator::with_faults(worklist.netlist, []),
+            sources,
+            chains,
+            worklist,
+        }
     }
 
     /// Returns the netlist being simulated, the one before scan.
