@@ -1,6 +1,6 @@
-//! Replays launch-on-capture tests on copies of a stitched design with a
-//! delayed signal, with Icarus Verilog as the judge of the two-frame
-//! transition fault simulator.
+//! Replays launch-on-capture and launch-on-shift tests on copies of a
+//! stitched design with a delayed signal, with Icarus Verilog as the judge
+//! of the two-frame transition fault simulators.
 //!
 //! Provenance: original construction. Both circuits are wired by hand from
 //! the equations in their doc comments.
@@ -15,14 +15,18 @@
 //! bench [`Testbench`] writes is replayed on the good stitched design and
 //! on one delayed copy of it for every fault. The good design must pass,
 //! and the bench must stop on exactly the copies of the faults the
-//! simulator reports detected.
+//! simulator reports detected. [`launch_on_shift`] is checked the same
+//! way over every binary launch-on-shift test of the circuit, pushed-out
+//! bits included, with [`LaunchOnShiftSimulator`] as the simulator under
+//! test.
 //!
 //! # How a delay is injected
 //!
 //! The bench clocks the launch and the capture edge 4 time units apart. A
 //! load or unload edge comes every 10, and the launch edge comes 10 after
-//! the last load edge. A copy replaces what the reads of the fault site
-//! see, `now`, with
+//! the load edge before it, under launch on shift as under launch on
+//! capture. A copy replaces what the reads of the fault site see, `now`,
+//! with
 //!
 //! ```text
 //! was  = now as it was 7 time units ago (a transport delay)
@@ -33,8 +37,10 @@
 //! so for a slow-to-rise site a fall arrives at once and a rise 7 units
 //! late, and the mirror case for slow to fall.
 //!
-//! - **Frame 1.** Since the last load edge 10 units passed, so `was`
-//!   equals `now` and the site holds its good frame 1 value.
+//! - **Frame 1.** Since the edge before the launch 10 units passed, so
+//!   `was` equals `now` and the site holds its good frame 1 value. Under
+//!   launch on shift that edge is a shift, which leaves the chain in the
+//!   frame-1 state.
 //! - **Frame 2.** The bench compares the outputs 3 units after the launch
 //!   edge and captures 4 units after it, both before `was` has changed. A
 //!   site that had to make the delayed edge therefore still holds the
@@ -44,8 +50,9 @@
 //! - **Shift.** The scan operand of every scan multiplexer, the chain
 //!   reads of the flip-flop outputs and `scan_out` are not sites of the
 //!   netlist before scan and are not touched, and while `scan_en` is 1 the
-//!   delayed data operand is not selected. The delay cannot disturb a load
-//!   or an unload.
+//!   delayed data operand is not selected. The delay cannot disturb a
+//!   load or an unload, and `was` has caught up with `now` by every
+//!   launch edge: 7 is shorter than the 10 between two shifts.
 //!
 //! `late` is built without an inertial delay on purpose. A zero-width pulse
 //! on `now`, which a simulator may produce while several nets change at one
@@ -61,16 +68,22 @@
 use std::collections::BTreeSet;
 
 use dft_atpg::export::{
-    launch_on_capture, Capture, Expect, LaunchError, Pattern as ScanTest, Testbench,
+    launch_on_capture, launch_on_shift, Capture, Expect, LaunchError, Pattern as ScanTest,
+    Testbench,
 };
 use dft_atpg::fault::{
     transition_faults, Driver, FaultSite, GateKind, NetId, Netlist, Transition, TransitionFault,
 };
 use dft_atpg::scan::{Clock, Design, DesignBuilder, Reset, Stitched};
-use dft_atpg::sim::{Pattern, TransitionSimulator, Tri};
+use dft_atpg::sim::{
+    LaunchOnShiftBatchReport, LaunchOnShiftSimulator, Pattern, ShiftPattern, TransitionSimulator,
+    Tri,
+};
 
 #[path = "common/icarus.rs"]
 mod icarus;
+#[path = "common/shift.rs"]
+mod shift;
 
 use icarus::*;
 
@@ -303,6 +316,494 @@ fn rejected(design: &Design, stitched: &Stitched, bench: &str) -> BTreeSet<Trans
                 .is_some_and(|copy| oracle(&copy, bench) == Verdict::Mismatch)
         })
         .collect()
+}
+
+// --- Launch on shift --------------------------------------------------------
+
+/// A launch-on-shift test written as `0`, `1` and `X`: one character per
+/// combinational input of the loaded state, in the order of [`pattern`],
+/// then, if given, one per chain for the pushed-out bits. None given
+/// leaves every pushed-out bit unknown.
+fn shift_test(loaded: &str, pushed: &str) -> ShiftPattern {
+    let parse = |text: &str| -> Vec<Tri> {
+        text.chars()
+            .map(|character| match character {
+                '0' => Tri::Zero,
+                '1' => Tri::One,
+                'X' => Tri::Unknown,
+                other => panic!("`{other}` is not a pattern value"),
+            })
+            .collect()
+    };
+    ShiftPattern::new(Pattern::new(parse(loaded))).with_pushed_out(parse(pushed))
+}
+
+/// Every binary launch-on-shift test of a netlist with `inputs`
+/// combinational inputs stitched into `chains` chains: every loaded state,
+/// primary input vector and pushed-out bit vector, word by word.
+fn every_binary(inputs: usize, chains: usize) -> Vec<ShiftPattern> {
+    (0..1usize << (inputs + chains))
+        .map(|word| {
+            let bit = |position: usize| {
+                if word >> position & 1 == 1 {
+                    Tri::One
+                } else {
+                    Tri::Zero
+                }
+            };
+            ShiftPattern::new(Pattern::new((0..inputs).map(bit).collect::<Vec<_>>()))
+                .with_pushed_out((0..chains).map(bit).collect::<Vec<_>>())
+        })
+        .collect()
+}
+
+/// The scan tests of `tests` and the faults the simulator reports.
+fn shift_simulate(
+    design: &Design,
+    stitched: &Stitched,
+    tests: &[ShiftPattern],
+    fill: bool,
+) -> (Vec<ScanTest>, BTreeSet<TransitionFault>) {
+    let mut simulator =
+        LaunchOnShiftSimulator::new(design, stitched).unwrap_or_else(|error| panic!("{error}"));
+    let reports = simulator.simulate(tests).expect("the tests fit the design");
+    let scan_tests = tests
+        .chunks(64)
+        .zip(&reports)
+        .flat_map(|(batch, report)| {
+            launch_on_shift(design, stitched, batch, report, fill)
+                .unwrap_or_else(|error| panic!("{error}"))
+        })
+        .collect();
+    let detected = simulator
+        .detections()
+        .iter()
+        .map(|detection| detection.fault)
+        .collect();
+    (scan_tests, detected)
+}
+
+/// One edge of the clock of a bench, with the time it came and whether
+/// `scan_en` was 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Edge {
+    time: u32,
+    rising: bool,
+    scan_enabled: bool,
+}
+
+/// Every edge of the clock of the `initial` block of `bench`, in order,
+/// with the task that pulses the clock written out where it is called.
+/// The bench's names all start with `tb_`, as none of these designs has
+/// a port that takes the prefix.
+fn clock_edges(bench: &str) -> Vec<Edge> {
+    let pulse = "    tb_pulse;\n";
+    let body = "    #5;\n    tb_clk = 1'b1;\n    #5;\n    tb_clk = 1'b0;\n";
+    let start = bench.find("  initial begin\n").expect("an initial block");
+    // The clock is put to 0 before the first edge: that is no edge.
+    let start = start + bench[start..].find(";\n").expect("the clock is reset") + 2;
+    let mut time: u32 = 0;
+    let mut scan_enabled = true;
+    let mut edges = Vec::new();
+    for line in bench[start..].replace(pulse, body).lines() {
+        let line = line.trim();
+        if let Some(delay) = line.strip_prefix('#') {
+            time += delay
+                .strip_suffix(';')
+                .expect("a delay statement")
+                .parse::<u32>()
+                .expect("a delay in time units");
+        } else if line == "tb_clk = 1'b1;" || line == "tb_clk = 1'b0;" {
+            edges.push(Edge {
+                time,
+                rising: line == "tb_clk = 1'b1;",
+                scan_enabled,
+            });
+        } else if line == "tb_scan_en = 1'b1;" {
+            scan_enabled = true;
+        } else if line == "tb_scan_en = 1'b0;" {
+            scan_enabled = false;
+        }
+    }
+    edges
+}
+
+/// Checks the clocking of `bench`, which replays `patterns` launch-on-shift
+/// tests on a design with `shifts` shift cycles: each pattern has `shifts`
+/// ordinary load edges and then the launch edge, scan-enabled and two time
+/// units long, followed by exactly one scan-disabled edge 4 units after
+/// the launch, and the unload follows.
+fn launch_timing(bench: &str, patterns: usize, shifts: usize) {
+    let edges = clock_edges(bench);
+    // A rising and a falling edge for each of the `shifts` ordinary load
+    // edges, the launch and the capture, then for the unload up to its
+    // last comparison, after which the next pattern's first edge comes.
+    let per_pattern = 4 * shifts + 2;
+    assert_eq!(edges.len(), patterns * per_pattern, "{bench}");
+    for pattern in 0..patterns {
+        let edges = &edges[pattern * per_pattern..][..per_pattern];
+        let (load, rest) = edges.split_at(2 * shifts);
+        assert!(
+            load.iter().all(|edge| edge.scan_enabled),
+            "pattern {pattern}: {edges:?}"
+        );
+        let launch = rest[0];
+        assert!(launch.rising && launch.scan_enabled, "pattern {pattern}");
+        // The launch edge rises where an ordinary one would and lasts two;
+        // the capture edge rises 4 units after it, with scan disabled.
+        assert_eq!(
+            &rest[..4],
+            &[
+                launch,
+                Edge {
+                    time: launch.time + 2,
+                    rising: false,
+                    scan_enabled: true
+                },
+                Edge {
+                    time: launch.time + 4,
+                    rising: true,
+                    scan_enabled: false
+                },
+                Edge {
+                    time: launch.time + 9,
+                    rising: false,
+                    scan_enabled: false
+                },
+            ],
+            "pattern {pattern}"
+        );
+        assert!(
+            rest[4..].iter().all(|edge| edge.scan_enabled),
+            "pattern {pattern}: {edges:?}"
+        );
+    }
+}
+
+#[test]
+fn icarus_passes_every_binary_launch_on_shift_pattern_on_the_good_design() {
+    for (design, chains, _) in circuits() {
+        let stitched = stitch(&design, chains);
+        let inputs = design.netlist().combinational_inputs().len();
+        let tests = every_binary(inputs, chains);
+        let (scan_tests, _) = shift_simulate(&design, &stitched, &tests, false);
+        assert!(scan_tests.iter().all(|test| {
+            test.capture == Capture::LaunchOnShift
+                && test.pushed_out.len() == chains
+                && test
+                    .outputs
+                    .iter()
+                    .chain(test.response.iter().flatten())
+                    .all(|&bit| bit != Expect::DontCare)
+        }));
+        let bench = bench(&stitched, scan_tests);
+        launch_timing(&bench, tests.len(), stitched.chain_map().shift_cycles());
+        if !have_icarus() {
+            continue;
+        }
+        assert_eq!(
+            oracle(&stitched.verilog(), &bench),
+            Verdict::Passed,
+            "{}",
+            design.module()
+        );
+    }
+}
+
+#[test]
+fn icarus_detects_exactly_the_transition_faults_launch_on_shift_reports() {
+    for (design, chains, _) in circuits() {
+        let stitched = stitch(&design, chains);
+        let inputs = design.netlist().combinational_inputs().len();
+        let tests = every_binary(inputs, chains);
+        let (scan_tests, detected) = shift_simulate(&design, &stitched, &tests, false);
+        // The comparison says something only if the tests detect faults of
+        // both directions and miss some of both.
+        let all: Vec<TransitionFault> = transition_faults(design.netlist()).collect();
+        for direction in [Transition::SlowToRise, Transition::SlowToFall] {
+            for wanted in [true, false] {
+                assert!(
+                    all.iter()
+                        .any(|fault| fault.transition == direction
+                            && detected.contains(fault) == wanted),
+                    "{}: {direction:?}, detected {wanted}",
+                    design.module()
+                );
+            }
+        }
+        if !have_icarus() {
+            continue;
+        }
+        let bench = bench(&stitched, scan_tests);
+        let rejected = rejected(&design, &stitched, &bench);
+        announce(&format!(
+            "icarus launch-on-shift oracle: {}: {} faults, {} tests, {} reported, {} rejected",
+            design.module(),
+            all.len(),
+            tests.len(),
+            detected.len(),
+            rejected.len()
+        ));
+        assert_eq!(rejected, detected, "{}", design.module());
+    }
+}
+
+/// With a functional edge for the launch, the shift ends where a single
+/// capture's does and the frame compared is not frame 2.
+#[test]
+fn icarus_fails_the_launch_on_shift_comparison_with_a_functional_launch() {
+    for (design, chains, _) in circuits() {
+        let stitched = stitch(&design, chains);
+        let inputs = design.netlist().combinational_inputs().len();
+        let tests = every_binary(inputs, chains);
+        let (mut scan_tests, detected) = shift_simulate(&design, &stitched, &tests, false);
+        for test in &mut scan_tests {
+            test.capture = Capture::LaunchOnCapture;
+            test.pushed_out.clear();
+        }
+        if !have_icarus() {
+            continue;
+        }
+        let bench = bench(&stitched, scan_tests);
+        assert_eq!(oracle(&stitched.verilog(), &bench), Verdict::Mismatch);
+        assert_ne!(rejected(&design, &stitched, &bench), detected);
+    }
+}
+
+/// `z = qb` is slow to rise. The chain is `first` then `second`, so in
+/// frame 1 `qb` holds the pushed-out bit: loading `qb` = 1 raises `z` only
+/// if that bit was 0. The loaded state and the primary inputs are the
+/// same in both replays.
+#[test]
+fn a_pushed_out_bit_changes_the_verdict_in_the_simulator_and_in_icarus() {
+    let design = shift::hold(("first", "second"));
+    let stitched = stitch(&design, 1);
+    let fault = FaultSite::Stem(design.netlist().net_id("z").unwrap()).slow_to_rise();
+    let copy = delayed(&design, &stitched, fault).expect("`z` is read by a port");
+    for (pushed, detected_by) in [("0", true), ("1", false)] {
+        let tests = [shift_test("0001", pushed)];
+        let (scan_tests, detected) = shift_simulate(&design, &stitched, &tests, false);
+        assert_eq!(detected.contains(&fault), detected_by, "the simulator");
+        assert_eq!(scan_tests[0].pushed_out, [pushed == "1"]);
+        if !have_icarus() {
+            continue;
+        }
+        let bench = bench(&stitched, scan_tests);
+        assert_eq!(oracle(&stitched.verilog(), &bench), Verdict::Passed);
+        assert_eq!(
+            oracle(&copy, &bench),
+            if detected_by {
+                Verdict::Mismatch
+            } else {
+                Verdict::Passed
+            },
+            "the pushed-out bit is {pushed}"
+        );
+    }
+}
+
+/// Don't-care responses and pushed-out bits, on chains of unequal length.
+/// An unknown or omitted pushed-out bit is driven with the fill, and a
+/// filled bench may detect more faults than the simulator reports for the
+/// X tests, never less.
+///
+/// Provenance: original construction. The chains are `alpha mid` and
+/// `zeta`, so frame 1 has `qa` = the loaded `qm`, `qm` = the pushed-out bit
+/// of chain 0 and `qz` that of chain 1. In the first four tests the
+/// unknown is a pushed-out bit or an input no observed value of frame 1
+/// reads: `x` falls in the first three and rises in the fourth, which `y`
+/// and the capture of `alpha` or `zeta` see. In the last, `b` is unknown
+/// and `w` rises.
+#[test]
+fn icarus_detects_every_fault_reported_on_launch_on_shift_with_x() {
+    let design = sieve();
+    let stitched = stitch(&design, 2);
+    // The inputs are `clk a b qz qa qm`, then the pushed-out bits of
+    // chain 0 (`alpha mid`) and chain 1 (`zeta`).
+    let tests = [
+        shift_test("011010", "X0"),
+        shift_test("010101", ""),
+        shift_test("001111", "0X"),
+        shift_test("010110", "X1"),
+        shift_test("01X101", "00"),
+    ];
+    for fill in [false, true] {
+        let (scan_tests, detected) = shift_simulate(&design, &stitched, &tests, fill);
+        assert!(scan_tests
+            .iter()
+            .flat_map(|test| test.outputs.iter().chain(test.response.iter().flatten()))
+            .any(|&bit| bit == Expect::DontCare));
+        assert_eq!(
+            scan_tests
+                .iter()
+                .map(|test| test.pushed_out.clone())
+                .collect::<Vec<_>>(),
+            [
+                [fill, false],
+                [fill, fill],
+                [false, fill],
+                [fill, true],
+                [false, false]
+            ]
+        );
+        assert!(!detected.is_empty());
+        if !have_icarus() {
+            return;
+        }
+        let bench = bench(&stitched, scan_tests);
+        assert_eq!(oracle(&stitched.verilog(), &bench), Verdict::Passed);
+        let rejected = rejected(&design, &stitched, &bench);
+        announce(&format!(
+            "icarus launch-on-shift oracle: X tests, fill {fill}: {} reported, {} rejected",
+            detected.len(),
+            rejected.len()
+        ));
+        assert!(
+            detected.is_subset(&rejected),
+            "fill {fill}: {:?}",
+            detected.difference(&rejected).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn a_wrong_launch_on_shift_frame_2_bit_stops_the_bench_and_names_the_pattern() {
+    let design = sieve();
+    let stitched = stitch(&design, 2);
+    let tests = every_binary(6, 2);
+    let (tests, _) = shift_simulate(&design, &stitched, &tests, false);
+    let flip = |bit: &mut Expect| {
+        *bit = match *bit {
+            Expect::Zero => Expect::One,
+            Expect::One => Expect::Zero,
+            Expect::DontCare => panic!("a binary test left a response unknown"),
+        }
+    };
+    let mut wrong_output = tests.clone();
+    flip(&mut wrong_output[2].outputs[0]);
+    let mut wrong_state = tests;
+    flip(&mut wrong_state[3].response[1][0]);
+    if !have_icarus() {
+        return;
+    }
+    for (tests, named) in [
+        (
+            wrong_output,
+            "mismatch: pattern 2 (launch on shift 2): primary output `y'",
+        ),
+        (
+            wrong_state,
+            "mismatch: pattern 3 (launch on shift 3): scan_out[1]",
+        ),
+    ] {
+        let replay = ICARUS
+            .replay(&stitched.verilog(), &bench(&stitched, tests))
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(verdict(&replay), Verdict::Mismatch);
+        assert!(replay.output.contains(named), "{}", replay.output);
+    }
+}
+
+#[test]
+fn launch_on_shift_refuses_what_it_cannot_replay() {
+    // A synchronous reset: the simulator refuses the design, so the report
+    // stands in for one. The design is refused before the report is read.
+    let mut builder = DesignBuilder::new("reset");
+    let clk = input(&mut builder, "clk");
+    let rst = input(&mut builder, "rst");
+    let q = builder.net("q");
+    let d = gate(&mut builder, "d", GateKind::Not, &[q]);
+    let reset = Reset::Synchronous {
+        net: rst,
+        value: false,
+    };
+    builder.add_flip_flop("f", d, q, Clock::rising(clk), reset);
+    builder.add_primary_output(d);
+    let design = build(builder);
+    let stitched = stitch(&design, 1);
+    let report = LaunchOnShiftBatchReport {
+        first_pattern: 0,
+        patterns: 1,
+        launch_state: Vec::new(),
+        good_outputs: Vec::new(),
+        detections: Vec::new(),
+    };
+    assert_eq!(
+        launch_on_shift(&design, &stitched, &[shift_test("000", "")], &report, false),
+        Err(LaunchError::SynchronousReset {
+            flip_flop: "f".to_owned()
+        })
+    );
+
+    let mut builder = DesignBuilder::new("clocked");
+    let clk = input(&mut builder, "clk");
+    let q = builder.net("q");
+    let d = gate(&mut builder, "d", GateKind::Xor, &[q, clk]);
+    builder.add_flip_flop("f", d, q, Clock::rising(clk), Reset::None);
+    builder.add_primary_output(d);
+    let design = build(builder);
+    let stitched = stitch(&design, 1);
+    let tests = [shift_test("00", "0")];
+    let mut simulator =
+        LaunchOnShiftSimulator::new(&design, &stitched).unwrap_or_else(|error| panic!("{error}"));
+    let reports = simulator
+        .simulate(&tests)
+        .expect("the test fits the design");
+    assert_eq!(
+        launch_on_shift(&design, &stitched, &tests, &reports[0], false),
+        Err(LaunchError::ClockRead {
+            clock: "clk".to_owned()
+        })
+    );
+
+    let design = counter();
+    let stitched = stitch(&design, 1);
+    // The inputs are `clk en q0 q1`, then the pushed-out bit.
+    let tests = every_binary(4, 1);
+    let mut simulator =
+        LaunchOnShiftSimulator::new(&design, &stitched).unwrap_or_else(|error| panic!("{error}"));
+    let reports = simulator
+        .simulate(&tests)
+        .expect("the tests fit the design");
+    let build = |design: &Design, stitched: &Stitched, tests: &[ShiftPattern]| {
+        launch_on_shift(design, stitched, tests, &reports[0], false)
+    };
+    assert_eq!(
+        build(&design, &stitch(&sieve(), 2), &tests),
+        Err(LaunchError::OtherDesign)
+    );
+    let other = sieve();
+    assert_eq!(
+        build(&other, &stitch(&other, 2), &tests),
+        Err(LaunchError::OtherReport)
+    );
+    assert_eq!(
+        build(&design, &stitched, &tests[1..]),
+        Err(LaunchError::PatternCount {
+            expected: 32,
+            found: 31
+        })
+    );
+    let mut short = tests.clone();
+    short[2] = shift_test("010", "");
+    assert_eq!(
+        build(&design, &stitched, &short),
+        Err(LaunchError::PatternLength {
+            pattern: 2,
+            expected: 4,
+            found: 3
+        })
+    );
+    let mut wide = tests;
+    wide[3] = shift_test("0100", "01");
+    assert_eq!(
+        build(&design, &stitched, &wide),
+        Err(LaunchError::PushedOutLength {
+            pattern: 3,
+            expected: 1,
+            found: 2
+        })
+    );
 }
 
 #[test]

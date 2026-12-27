@@ -6,6 +6,7 @@
 //! 1364-2001: named port connections, a task and the system tasks
 //! `$display`, `$stop` and `$finish`. Written from scratch for this crate.
 
+use std::cmp::Ordering;
 use std::fmt::{self, Write};
 
 use crate::fault::{NetId, ScanCellId};
@@ -44,6 +45,11 @@ pub enum Capture {
     /// captures its effect, with the primary inputs held over both: the
     /// form of a launch-on-capture transition test.
     LaunchOnCapture,
+    /// One functional edge, which captures: the last edge of the load
+    /// launches the transition while `scan_en` is still 1, and the primary
+    /// inputs are held over both frames: the form of a launch-on-shift
+    /// transition test.
+    LaunchOnShift,
 }
 
 /// One scan test: a state to load, the primary inputs to capture with and
@@ -59,6 +65,11 @@ pub struct Pattern {
     /// map: `load[k][p]` is the bit the flip-flop at position `p` of chain
     /// `k` holds once the load is over.
     pub load: Vec<Vec<bool>>,
+    /// Under [`Capture::LaunchOnShift`], the bit the launch edge pushes
+    /// out of each chain, one per chain in the order of the chain map:
+    /// `pushed_out[k]` is what the last flip-flop of chain `k` holds one
+    /// edge before the load is over. Empty under the other captures.
+    pub pushed_out: Vec<bool>,
     /// The capture inputs, one bit per primary input other than the clock,
     /// in the order the design declares them.
     pub inputs: Vec<bool>,
@@ -126,6 +137,19 @@ pub enum PatternError {
         /// Its name.
         name: String,
         /// The number of primary outputs.
+        expected: usize,
+        /// The number of bits found.
+        found: usize,
+    },
+    /// The `pushed_out` of a pattern is not empty outside launch on
+    /// shift, or has not one bit per chain under it.
+    PushedOutCount {
+        /// The pattern, numbered from 0 in the order given.
+        pattern: usize,
+        /// Its name.
+        name: String,
+        /// The number of bits the pattern takes: the number of chains of
+        /// the design under launch on shift, 0 otherwise.
         expected: usize,
         /// The number of bits found.
         found: usize,
@@ -199,6 +223,25 @@ impl fmt::Display for PatternError {
                     "pattern {pattern} ({name}): `outputs` has {found} {noun}, but the design has {expected} primary outputs"
                 )
             }
+            PatternError::PushedOutCount {
+                pattern,
+                name,
+                expected,
+                found,
+            } => {
+                let noun = if *found == 1 { "bit" } else { "bits" };
+                if *expected == 0 {
+                    write!(
+                        f,
+                        "pattern {pattern} ({name}): `pushed_out` has {found} {noun}, but only launch on shift pushes a bit out of a chain"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "pattern {pattern} ({name}): `pushed_out` has {found} {noun}, but the design has {expected} chains"
+                    )
+                }
+            }
             PatternError::NothingExpected { pattern, name } => write!(
                 f,
                 "pattern {pattern} ({name}): every expected response is a don't care, so the bench would compare nothing"
@@ -230,8 +273,8 @@ impl<'a> Testbench<'a> {
     /// within a pattern: [`PatternError::NoPatterns`] for an empty list,
     /// then [`PatternError::ChainCount`] or [`PatternError::ChainLength`]
     /// for the `load` and then the `response`, then
-    /// [`PatternError::InputCount`], [`PatternError::OutputCount`] and
-    /// [`PatternError::NothingExpected`].
+    /// [`PatternError::PushedOutCount`], [`PatternError::InputCount`],
+    /// [`PatternError::OutputCount`] and [`PatternError::NothingExpected`].
     pub fn new(stitched: &'a Stitched, patterns: Vec<Pattern>) -> Result<Self, PatternError> {
         if patterns.is_empty() {
             return Err(PatternError::NoPatterns);
@@ -243,6 +286,7 @@ impl<'a> Testbench<'a> {
             let name = details.name.as_str();
             check_vectors("load", &details.load, map, pattern, name)?;
             check_vectors("response", &details.response, map, pattern, name)?;
+            check_pushed_out(details, map, pattern)?;
             if details.inputs.len() != inputs {
                 return Err(PatternError::InputCount {
                     pattern,
@@ -485,25 +529,44 @@ impl<'a> Testbench<'a> {
             );
         }
         line(out, format_args!("    {scan_en} = 1'b1;\n"));
-        for edge in 0..shifts {
-            let position = shifts - 1 - edge;
+        // The load of a launch-on-shift test has one edge more than the
+        // chain map has shift cycles: its last edge is the launch, and the
+        // one before the last leaves the chains in their frame-1 state.
+        let on_shift = pattern.capture == Capture::LaunchOnShift;
+        let edges = shifts + usize::from(on_shift);
+        for edge in 0..edges {
+            let launch = on_shift && edge + 1 == edges;
+            let position = shifts - edge - usize::from(!on_shift);
             let mut takes = Vec::new();
             // The bits of the literal, from chain 0 up: a design may have
             // more chains than any host integer has bits.
             let mut bits = Vec::with_capacity(chains);
             for (chain_index, chain) in map.chains().iter().enumerate() {
-                if position < chain.length() {
-                    bits.push(pattern.load[chain_index][position]);
-                    takes.push(format!("chain {chain_index} takes position {position}"));
-                } else {
-                    bits.push(false);
-                    takes.push(format!("padding on chain {chain_index}"));
-                }
+                // Under launch on shift the bit for position `p` goes on
+                // `scan_in[k]` at edge `M - p`, and a chain of length `L`
+                // takes its pushed-out bit at edge `M - L`, in place of
+                // the position it does not have; the edges before that
+                // are padding. Otherwise the bit goes at edge `M - 1 - p`
+                // and every position beyond the chain is padding.
+                let (bit, what) = match position.cmp(&chain.length()) {
+                    Ordering::Less => (
+                        pattern.load[chain_index][position],
+                        format!("chain {chain_index} takes position {position}"),
+                    ),
+                    Ordering::Equal if on_shift => (
+                        pattern.pushed_out[chain_index],
+                        format!("chain {chain_index} takes the bit it pushes out"),
+                    ),
+                    _ => (false, format!("padding on chain {chain_index}")),
+                };
+                bits.push(bit);
+                takes.push(what);
             }
             line(
                 out,
                 format_args!(
-                    "    // Load edge {edge} of {shifts}: {}.\n",
+                    "    // Load edge {edge} of {edges}{}: {}.\n",
+                    if launch { ", the launch edge" } else { "" },
                     takes.join("; ")
                 ),
             );
@@ -513,7 +576,19 @@ impl<'a> Testbench<'a> {
                 .map(|&bit| if bit { '1' } else { '0' })
                 .collect();
             line(out, format_args!("    {scan_in} = {chains}'b{bits};\n"));
-            line(out, format_args!("    {pulse};\n"));
+            if launch {
+                // The launch edge rises where an ordinary one would and
+                // lasts two.
+                let clocked = self.source(stitched, clock(stitched));
+                line(
+                    out,
+                    format_args!(
+                        "    #5;\n    {clocked} = 1'b1;\n    #2;\n    {clocked} = 1'b0;\n"
+                    ),
+                );
+            } else {
+                line(out, format_args!("    {pulse};\n"));
+            }
         }
 
         match pattern.capture {
@@ -535,6 +610,14 @@ impl<'a> Testbench<'a> {
                     ),
                 );
             }
+            Capture::LaunchOnShift => {
+                line(
+                    out,
+                    format_args!(
+                        "    // Capture with scan disabled. Frame 2, compared before the capture edge.\n    {scan_en} = 1'b0;\n    #1;\n"
+                    ),
+                );
+            }
         }
         let outputs = stitched.original_outputs();
         for (net, &expected) in outputs.iter().zip(&pattern.outputs) {
@@ -549,7 +632,7 @@ impl<'a> Testbench<'a> {
         }
         match pattern.capture {
             Capture::Single => line(out, format_args!("    {pulse};\n")),
-            Capture::LaunchOnCapture => {
+            Capture::LaunchOnCapture | Capture::LaunchOnShift => {
                 // At speed: this edge is 4 time units after the launch.
                 let clocked = self.source(stitched, clock(stitched));
                 line(
@@ -799,6 +882,29 @@ pub(super) fn check_vectors<E>(
                 found: vector.len(),
             });
         }
+    }
+    Ok(())
+}
+
+/// Checks that the `pushed_out` of `pattern`, numbered `index`, has one
+/// bit per chain of `map` under launch on shift and none otherwise.
+pub(super) fn check_pushed_out(
+    pattern: &Pattern,
+    map: &ChainMap,
+    index: usize,
+) -> Result<(), PatternError> {
+    let expected = if pattern.capture == Capture::LaunchOnShift {
+        map.num_chains()
+    } else {
+        0
+    };
+    if pattern.pushed_out.len() != expected {
+        return Err(PatternError::PushedOutCount {
+            pattern: index,
+            name: pattern.name.to_owned(),
+            expected,
+            found: pattern.pushed_out.len(),
+        });
     }
     Ok(())
 }

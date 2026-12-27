@@ -112,8 +112,11 @@
 //! [`Stil::new`] returns the first [`StilError`] it finds: a signal name
 //! that cannot be written, a clock that is also a primary output, or a
 //! malformed pattern. Invalid or repeated names are checked before the
-//! pattern dimensions. Dimension and expectation errors wrap the same
-//! PatternError the Verilog bench returns.
+//! pattern dimensions, and so is a launch on shift, which is refused as
+//! [`StilError::LaunchOnShift`]: this subset writes none, as its load
+//! would end in a launch edge with `scan_en` still at 1. Dimension and
+//! expectation errors wrap the same PatternError the Verilog bench
+//! returns.
 //!
 //! ```
 //! use dft_atpg::export::{Capture, Expect, Pattern, Stil};
@@ -137,6 +140,7 @@
 //!     name: "set".to_owned(),
 //!     capture: Capture::Single,
 //!     load: vec![vec![true]],
+//!     pushed_out: Vec::new(),
 //!     inputs: vec![true],
 //!     outputs: vec![Expect::One],
 //!     response: vec![vec![Expect::Zero]],
@@ -151,7 +155,7 @@
 use std::collections::HashSet;
 use std::fmt::{self, Write};
 
-use super::testbench::{capture_inputs, check_vectors, clock, expected_bits};
+use super::testbench::{capture_inputs, check_pushed_out, check_vectors, clock, expected_bits};
 use super::{Capture, Expect, Pattern, PatternError};
 use crate::scan::{Stitched, SCAN_EN, SCAN_IN, SCAN_OUT};
 
@@ -181,6 +185,15 @@ pub enum StilError {
         /// The clock net.
         clock: String,
     },
+    /// A pattern is a launch-on-shift test, which this subset does not
+    /// write: its load would end in a scan-enabled launch edge, which
+    /// `load_unload` and `launch_capture` cannot give.
+    LaunchOnShift {
+        /// The pattern, numbered from 0 in the order given.
+        pattern: usize,
+        /// Its name.
+        name: String,
+    },
 }
 
 impl fmt::Display for StilError {
@@ -197,6 +210,10 @@ impl fmt::Display for StilError {
             StilError::ClockOutput { clock } => write!(
                 f,
                 "the clock `{clock}` is also a primary output; this STIL subset reserves its waveform for the clock drive"
+            ),
+            StilError::LaunchOnShift { pattern, name } => write!(
+                f,
+                "pattern {pattern} ({name}) is a launch on shift, which this STIL subset does not write"
             ),
         }
     }
@@ -377,12 +394,13 @@ impl<'a> Stil<'a> {
     /// Returns the first problem found: a signal name that cannot be
     /// written or a clock that is also a primary output, then
     /// [`PatternError::NoPatterns`] for an empty list, and then, in
-    /// `patterns` from the first, [`StilError::Name`] for a pattern name
-    /// or [`StilError::DuplicatePatternName`]. Dimension and expectation
-    /// errors wrap the [`PatternError`] the Verilog bench returns, under
-    /// [`StilError::Pattern`]: [`PatternError::ChainCount`] or
-    /// [`PatternError::ChainLength`] for the `load` and then the
-    /// `response`, then [`PatternError::InputCount`],
+    /// `patterns` from the first, [`StilError::Name`] for a pattern name,
+    /// [`StilError::DuplicatePatternName`] and [`StilError::LaunchOnShift`].
+    /// Dimension and expectation errors wrap the [`PatternError`] the
+    /// Verilog bench returns, under [`StilError::Pattern`]:
+    /// [`PatternError::ChainCount`] or [`PatternError::ChainLength`] for
+    /// the `load` and then the `response`, then
+    /// [`PatternError::PushedOutCount`], [`PatternError::InputCount`],
     /// [`PatternError::OutputCount`] and [`PatternError::NothingExpected`].
     pub fn new(stitched: &'a Stitched, patterns: Vec<Pattern>) -> Result<Self, StilError> {
         let layout = Layout::new(stitched)?;
@@ -401,8 +419,15 @@ impl<'a> Stil<'a> {
                     name: name.to_owned(),
                 });
             }
+            if details.capture == Capture::LaunchOnShift {
+                return Err(StilError::LaunchOnShift {
+                    pattern,
+                    name: name.to_owned(),
+                });
+            }
             check_vectors("load", &details.load, map, pattern, name)?;
             check_vectors("response", &details.response, map, pattern, name)?;
+            check_pushed_out(details, map, pattern)?;
             if details.inputs.len() != inputs {
                 return Err(PatternError::InputCount {
                     pattern,
@@ -678,6 +703,8 @@ impl<'a> Stil<'a> {
             let procedure = match pattern.capture {
                 Capture::Single => "capture",
                 Capture::LaunchOnCapture => "launch_capture",
+                // `new` refuses a launch on shift.
+                Capture::LaunchOnShift => unreachable!("a launch on shift reached the writer"),
             };
             let mut arguments: Vec<_> = pi.into_iter().collect();
             if let Some(obs) = layout.group("obs") {

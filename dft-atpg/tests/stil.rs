@@ -817,6 +817,7 @@ fn skeletons() -> Vec<ScanTest> {
             name: "idle count".to_owned(),
             capture: Capture::Single,
             load: vec![vec![true, true, false], vec![false, true]],
+            pushed_out: Vec::new(),
             inputs: vec![false, true, true],
             outputs: vec![],
             response: vec![],
@@ -825,6 +826,7 @@ fn skeletons() -> Vec<ScanTest> {
             name: "launch on capture 1".to_owned(),
             capture: Capture::LaunchOnCapture,
             load: vec![vec![true, false, false], vec![true, true]],
+            pushed_out: Vec::new(),
             inputs: vec![true, false, false],
             outputs: vec![],
             response: vec![],
@@ -833,6 +835,7 @@ fn skeletons() -> Vec<ScanTest> {
             name: "count again".to_owned(),
             capture: Capture::Single,
             load: vec![vec![false, true, true], vec![true, false]],
+            pushed_out: Vec::new(),
             inputs: vec![true, true, false],
             outputs: vec![],
             response: vec![],
@@ -841,6 +844,7 @@ fn skeletons() -> Vec<ScanTest> {
             name: "launch on capture 2".to_owned(),
             capture: Capture::LaunchOnCapture,
             load: vec![vec![false, false, true], vec![false, false]],
+            pushed_out: Vec::new(),
             inputs: vec![false, false, true],
             outputs: vec![],
             response: vec![],
@@ -1273,6 +1277,8 @@ fn the_reader_recovers_every_pattern_from_the_document() {
             match test.capture {
                 Capture::Single => 1,
                 Capture::LaunchOnCapture => 2,
+                // `Stil::new` refuses it.
+                Capture::LaunchOnShift => unreachable!("a launch on shift was written"),
             },
             "the capture of {}",
             test.name
@@ -1458,6 +1464,8 @@ fn the_reader_recovers_every_pattern_from_the_document() {
                     );
                 }
             }
+            // `Stil::new` refuses it.
+            Capture::LaunchOnShift => unreachable!("a launch on shift was written"),
         }
     }
     for window in &windows {
@@ -1649,6 +1657,8 @@ fn the_decoded_stimuli_detect_the_faults_of_the_originals() {
                     &report.captured,
                 )
             }
+            // `Stil::new` refuses it.
+            Capture::LaunchOnShift => unreachable!("a launch on shift was written"),
         };
         let last_shift = timing.shifts[index].last().unwrap().time;
         let capture = timing.captures[index].last().unwrap().time;
@@ -1680,6 +1690,7 @@ fn the_decoded_stimuli_detect_the_faults_of_the_originals() {
                 let good = match test.capture {
                     Capture::Single => good_state[outputs + cell.index()].lane(lane),
                     Capture::LaunchOnCapture => good_state[cell.index()].lane(lane),
+                    Capture::LaunchOnShift => unreachable!("a launch on shift was written"),
                 };
                 match (test.response[chain][position].known(), window) {
                     (Some(value), Some(window)) => {
@@ -1730,6 +1741,7 @@ fn a_name_that_needs_quotes_is_written_quoted() {
         name: "a name with spaces".to_owned(),
         capture: Capture::Single,
         load: vec![vec![false]],
+        pushed_out: Vec::new(),
         inputs: vec![true, false, false],
         outputs: vec![One, Zero],
         response: vec![vec![One]],
@@ -1813,6 +1825,51 @@ fn duplicate_pattern_names_are_refused() {
     assert_eq!(
         Stil::new(&stitched, vec![test.clone(), test]).unwrap_err(),
         StilError::DuplicatePatternName { name }
+    );
+}
+
+/// A launch on shift ends its load in a scan-enabled launch edge, which
+/// no procedure of this subset gives, and pushed-out bits belong to a
+/// launch on shift alone.
+#[test]
+fn a_launch_on_shift_is_refused() {
+    let design = weave();
+    let stitched = stitch(&design, 2);
+    let good = weave_tests(&design, &stitched);
+    let mut shifted = good[1].clone();
+    shifted.capture = Capture::LaunchOnShift;
+    shifted.pushed_out = vec![false, true];
+    let refused = StilError::LaunchOnShift {
+        pattern: 0,
+        name: "launch on capture 1".to_owned(),
+    };
+    assert_eq!(
+        Stil::new(&stitched, vec![shifted.clone()]).unwrap_err(),
+        refused
+    );
+    assert_eq!(
+        refused.to_string(),
+        "pattern 0 (launch on capture 1) is a launch on shift, which this STIL subset does not write"
+    );
+    // Before its dimensions are looked at, and after a pattern that passes.
+    shifted.load[0].pop();
+    assert_eq!(
+        Stil::new(&stitched, vec![good[2].clone(), shifted]).unwrap_err(),
+        StilError::LaunchOnShift {
+            pattern: 1,
+            name: "launch on capture 1".to_owned(),
+        }
+    );
+    let mut stray = good[0].clone();
+    stray.pushed_out = vec![false, false];
+    assert_eq!(
+        Stil::new(&stitched, vec![stray]).unwrap_err(),
+        StilError::Pattern(PatternError::PushedOutCount {
+            pattern: 0,
+            name: "idle count".to_owned(),
+            expected: 0,
+            found: 2,
+        })
     );
 }
 
@@ -1971,6 +2028,7 @@ fn a_clock_that_is_an_output_is_refused() {
         name: "t".to_owned(),
         capture: Capture::Single,
         load: vec![vec![false]],
+        pushed_out: Vec::new(),
         inputs: vec![],
         outputs: vec![Zero],
         response: vec![vec![One]],
@@ -2001,6 +2059,7 @@ fn a_design_with_no_primary_output_writes_no_obs_group() {
         name: "fill".to_owned(),
         capture: Capture::Single,
         load: vec![vec![false]],
+        pushed_out: Vec::new(),
         inputs: vec![true],
         outputs: vec![],
         response: vec![vec![One]],
