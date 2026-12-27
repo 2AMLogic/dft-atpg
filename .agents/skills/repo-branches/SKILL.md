@@ -393,12 +393,16 @@ each worktree about to be removed, refuse if it has uncommitted changes —
 that work exists nowhere else. A `git status` that **exits non-zero** (a broken
 submodule gitfile, a corrupt index, a locked repo) prints nothing, which is not
 "clean": it is the same 5c failure as every other arm, so the worktree is
-UNKNOWN / KEEP and is never removed:
+UNKNOWN / KEEP and is never removed. A pending handoff note is gitignored, so
+`git status` does not show it and `git worktree remove` would delete it. Keep
+any worktree that holds one:
 
 ```bash
 rc=0; wt_status=$(git -C <path> status --porcelain 2>&1) || rc=$?
 if [ "$rc" -ne 0 ]; then
   echo "KEEP <path>: unverifiable: git status failed ($wt_status)"   # UNKNOWN
+elif [ -e <path>/.claude/handoff.md ] || [ -L <path>/.claude/handoff.md ]; then
+  echo "KEEP <path>: pending handoff note (.claude/handoff.md)"
 elif [ -n "$wt_status" ]; then
   echo "SKIP <path>: uncommitted changes — resolve before removing"
 else

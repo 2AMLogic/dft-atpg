@@ -1,6 +1,7 @@
 """Exercise the published branch-prune steps in disposable repositories."""
 
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -11,6 +12,20 @@ SCRIPT = ".claude/skills/repo/scripts/prune-branch.sh"
 ENTRY_POINTS = (
     ".claude/commands/repo/branches.md",
     ".agents/skills/repo-branches/SKILL.md",
+)
+
+
+RESET_ENTRY_POINTS = (
+    ".claude/commands/repo/reset.md",
+    ".agents/skills/repo-reset/SKILL.md",
+)
+CALLERS = (
+    ".claude/commands/repo/all.md",
+    ".agents/skills/repo-all/SKILL.md",
+    ".claude/commands/repo/handoff.md",
+    ".agents/skills/repo-handoff/SKILL.md",
+    ".claude/skills/repo/references/branches-commit-lookup.md",
+    ".agents/skills/repo/references/branches-commit-lookup.md",
 )
 
 
@@ -62,13 +77,13 @@ class PruneBranchTest(unittest.TestCase):
                     self.git("rev-parse", "--verify", "refs/heads/topic"), expected_tip,
                 )
 
-    def test_both_entry_points_are_pinned(self):
+    def test_overridden_files_are_pinned(self):
         pins = {
             line.partition("#")[0].strip()
             for line in (ROOT / ".repo/resync-ignore").read_text().splitlines()
         }
-        for entry_point in ENTRY_POINTS:
-            self.assertIn(entry_point, pins)
+        for path in ENTRY_POINTS + RESET_ENTRY_POINTS + CALLERS:
+            self.assertIn(path, pins)
 
     def test_keeps_fully_merged_branch_even_without_linked_worktrees(self):
         self.assert_prune_keeps(self.reviewed)
@@ -93,6 +108,44 @@ class PruneBranchTest(unittest.TestCase):
     def test_branch_named_like_operation_state_does_not_report_a_rebase(self):
         self.git("branch", "rebase-merge")
         self.assert_prune_keeps(self.reviewed)
+
+    def remove_worktree(self, entry_point, path):
+        text = (ROOT / entry_point).read_text()
+        _, start, fenced = text.partition("```bash\nrc=0; wt_status=")
+        body, end, _ = fenced.partition("\n```")
+        self.assertTrue(start and end, "Missing worktree-removal command")
+        command = ("rc=0; wt_status=" + body).replace("<path>", str(path))
+        return subprocess.run(
+            ["bash", "-c", command],
+            cwd=self.repo, capture_output=True, text=True, check=True,
+        ).stdout
+
+    def test_keeps_worktree_with_pending_handoff_and_removes_clean_one(self):
+        (self.repo / ".git/info/exclude").write_text("/.claude/handoff.md\n")
+        for index, entry_point in enumerate(ENTRY_POINTS):
+            with self.subTest(entry_point=entry_point):
+                pending = self.tmp / f"pending-{index}"
+                clean = self.tmp / f"clean-{index}"
+                for path in (pending, clean):
+                    self.git("worktree", "add", "-q", "--detach", str(path), "main")
+                note = pending / ".claude/handoff.md"
+                note.parent.mkdir(exist_ok=True)
+                note.write_text("pending\n")
+                self.assertEqual(self.git("status", "--porcelain", cwd=pending), "")
+
+                self.assertIn("pending handoff note", self.remove_worktree(entry_point, pending))
+                self.assertEqual(note.read_text(), "pending\n")
+                self.remove_worktree(entry_point, clean)
+                self.assertFalse(clean.exists())
+
+    def test_reset_delegates_branch_pruning(self):
+        for entry_point in RESET_ENTRY_POINTS:
+            with self.subTest(entry_point=entry_point):
+                text = (ROOT / entry_point).read_text()
+                self.assertIn("run its 5d block", text)
+                self.assertIsNone(
+                    re.search(r"branch\s+(-[dD]\b|--delete)|`-[dD]`|update-ref", text),
+                )
 
 
 if __name__ == "__main__":

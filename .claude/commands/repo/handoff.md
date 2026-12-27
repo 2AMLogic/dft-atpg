@@ -282,7 +282,7 @@ Three advisories that never block:
 ### 1. File follow-ups first (see [[followups]])
 
 Run the full [[followups]] flow — mine the session, propose, confirm, file.
-This must precede reset because [[reset]] prunes branches, worktrees, and
+This must precede reset because [[reset]] prunes worktrees and
 stashes that a follow-up may need to reference, and filing wants the git state
 reset is about to remove. Record the issue URLs actually filed (and anything
 proposed-but-declined) — the note needs them.

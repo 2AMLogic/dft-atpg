@@ -83,7 +83,8 @@ number, head ref and date. Shell word splitting can shift fields when metadata
 is missing. Incomplete or malformed output goes to 5c.
 
 A validated positive result means the branch's tip commit is contained in a
-merged PR and can be safely deleted. The report names the PR number, the head
+merged PR, so its content is accounted for. It does not authorize deletion:
+the branch command's pruning step decides, and it keeps the branch. The report names the PR number, the head
 branch it was actually opened from (`.head.ref`), and the merge date. The
 `via <head-ref>` field identifies containment through the commit lookup:
 `landed (squash), merged PR #N via <head-ref> (<date>)`.
