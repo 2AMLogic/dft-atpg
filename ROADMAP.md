@@ -45,13 +45,15 @@ simulation, and #67 generates launch-on-capture tests for them, with PODEM and
 the SAT fallback on a two-frame netlist
 ([`dft-atpg/src/atpg/transition.rs`](dft-atpg/src/atpg/transition.rs)). #72 adds
 launch-on-shift simulation from the scan chain order
-([`dft-atpg/src/sim/shift.rs`](dft-atpg/src/sim/shift.rs)). #69 adds stuck-at
-fault diagnosis from a failing-response log
+([`dft-atpg/src/sim/shift.rs`](dft-atpg/src/sim/shift.rs)). #106 generates
+launch-on-shift tests for one transition fault at a time, with PODEM and
+the SAT fallback on a two-frame netlist that has one free input per chain
+([`dft-atpg/src/atpg/shift.rs`](dft-atpg/src/atpg/shift.rs)). #69 adds
+stuck-at fault diagnosis from a failing-response log
 ([`dft-atpg/src/diagnosis/mod.rs`](dft-atpg/src/diagnosis/mod.rs)): every
 fault equivalence class is simulated against the failures a tester saw and
-ranked. Launch-on-shift
-pattern generation and testbench export, slack weighting and transition fault
-collapsing have no issue yet.
+ranked. Launch-on-shift testbench export, slack weighting and transition
+fault collapsing have no issue yet.
 
 ## Now
 
@@ -97,10 +99,10 @@ Then milestone 2 (#2), stuck-at ATPG:
     `formal-lec`-compatible miters. #13 tests behaviour with scan disabled by
     simulation on a fixture.
   - Milestone 4, started by #53 (transition faults and launch-on-capture
-    two-frame fault simulation), #67 (launch-on-capture test generation) and
-    #72 (launch-on-shift simulation): launch-on-shift test generation and
-    testbench export, with optional `chronos` slack-weighted small-delay
-    prioritisation.
+    two-frame fault simulation), #67 (launch-on-capture test generation),
+    #72 (launch-on-shift simulation) and #106 (launch-on-shift test
+    generation): launch-on-shift testbench export, with optional `chronos`
+    slack-weighted small-delay prioritisation.
   - Milestone 5's IEEE 1450 STIL export, parallel-load scan testbenches, the
     `iapyx` oracle run, and the rest of the fault dictionary / backtrace
     diagnosis: #69 ranks stuck-at classes from a failure log, and a stored
