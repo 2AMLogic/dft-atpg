@@ -1,8 +1,9 @@
 //! Test generation: for one stuck-at target, bounded PODEM with a SAT
 //! fallback; for a whole netlist, a flow with fault dropping and
-//! compaction. Launch-on-capture transition faults go through the same two
-//! methods on a two-frame netlist ([`TwoFrame`], [`TransitionAtpg`],
-//! [`TransitionFlow`]).
+//! compaction. Transition faults go through the same two methods on a
+//! two-frame netlist: launch on capture ([`TwoFrame`], [`TransitionAtpg`],
+//! [`TransitionFlow`]) and launch on shift ([`ShiftTwoFrame`],
+//! [`ShiftAtpg`]).
 //!
 //! An [`Atpg`] takes one [`StuckAtFault`] of a [`Netlist`] at a time and
 //! answers with an [`Outcome`]: the detecting [`Pattern`], a proof that the
@@ -102,12 +103,14 @@ mod compaction;
 mod flow;
 mod launch;
 mod report;
+mod shift;
 mod transition;
 
 pub use compaction::{compact, merge, Fill};
 pub use flow::{Counters, Flow, TestSet};
-pub use launch::TwoFrame;
+pub use launch::{ShiftTwoFrame, TwoFrame};
 pub use report::{Status, Summary};
+pub use shift::{ShiftAtpg, ShiftOutcome};
 pub use transition::{
     TransitionAtpg, TransitionFlow, TransitionOutcome, TransitionStatus, TransitionSummary,
     TransitionTestSet,
