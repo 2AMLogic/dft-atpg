@@ -27,7 +27,7 @@ without an explicit opt-in and the permanent-loss check.
 ```
 /repo-reset                    # Run the reversible baseline steps; keep all stashes, land on default
 /repo-reset --ask              # Confirm each step before acting
-/repo-reset --prune            # Also remove confirmed-safe worktrees; report branches and keep them
+/repo-reset --prune            # Also check worktrees and branches; report them and keep them
 ```
 
 ## Two halves
@@ -274,8 +274,8 @@ Run the full [[branches]] classification (PROTECTED / merged-PR / closed-issue
 every pruning decision to [[branches]] step 5 after presenting the inventory;
 otherwise ask first.
 
-- **Worktrees:** use its removal block. A worktree with uncommitted changes or
-  a pending handoff note is kept.
+- **Worktrees:** use its worktree check and report its KEEP result. Never remove
+  a worktree here.
 - **Local branches:** run its 5d block for each branch whose content is
   accounted for, and report its KEEP result. A containment tag does not
   authorize deletion, so never delete a local branch here by any other command.
@@ -323,7 +323,7 @@ Branches:  6 kept (2 UNKNOWN)
              wt/agent-3 — KEPT: no unique commits
              experiment-a — KEPT: unique work: 3 commits found nowhere else
              spike/cache — KEPT: unverifiable: forge lookup failed (rate limited)
-Worktrees: 1 removed (../repo-wt-fix123)
+Worktrees: 1 kept (../repo-wt-fix123: clean, candidate for manual removal)
 ```
 
 List anything intentionally left behind so nothing is silently forgotten. A

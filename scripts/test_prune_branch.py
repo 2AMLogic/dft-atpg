@@ -109,18 +109,25 @@ class PruneBranchTest(unittest.TestCase):
         self.git("branch", "rebase-merge")
         self.assert_prune_keeps(self.reviewed)
 
-    def remove_worktree(self, entry_point, path):
+    def check_worktree(self, entry_point, path, note_before_git_remove):
+        """Run the published worktree step, writing a note ahead of any removal."""
         text = (ROOT / entry_point).read_text()
         _, start, fenced = text.partition("```bash\nrc=0; wt_status=")
         body, end, _ = fenced.partition("\n```")
-        self.assertTrue(start and end, "Missing worktree-removal command")
+        self.assertTrue(start and end, "Missing worktree-check command")
         command = ("rc=0; wt_status=" + body).replace("<path>", str(path))
+        # A handoff that finishes after the note check, just before Git removes.
+        interpose = (
+            'git() { if [ "$1 $2" = "worktree remove" ]; then '
+            f'mkdir -p "{note_before_git_remove.parent}"; '
+            f'echo late > "{note_before_git_remove}"; fi; command git "$@"; }}\n'
+        )
         return subprocess.run(
-            ["bash", "-c", command],
+            ["bash", "-c", interpose + command],
             cwd=self.repo, capture_output=True, text=True, check=True,
         ).stdout
 
-    def test_keeps_worktree_with_pending_handoff_and_removes_clean_one(self):
+    def test_worktree_check_keeps_pending_and_clean_worktrees(self):
         (self.repo / ".git/info/exclude").write_text("/.claude/handoff.md\n")
         for index, entry_point in enumerate(ENTRY_POINTS):
             with self.subTest(entry_point=entry_point):
@@ -133,10 +140,25 @@ class PruneBranchTest(unittest.TestCase):
                 note.write_text("pending\n")
                 self.assertEqual(self.git("status", "--porcelain", cwd=pending), "")
 
-                self.assertIn("pending handoff note", self.remove_worktree(entry_point, pending))
+                out = self.check_worktree(entry_point, pending, note)
+                self.assertIn("pending handoff note", out)
                 self.assertEqual(note.read_text(), "pending\n")
-                self.remove_worktree(entry_point, clean)
-                self.assertFalse(clean.exists())
+
+                late = clean / ".claude/handoff.md"
+                out = self.check_worktree(entry_point, clean, late)
+                self.assertIn("candidate for manual removal", out)
+                self.assertTrue(clean.is_dir())
+                # The writer finishes after the step: its directory still exists.
+                late.parent.mkdir(exist_ok=True)
+                late.write_text("late\n")
+                self.assertEqual(late.read_text(), "late\n")
+
+    def test_branches_command_publishes_no_worktree_removal(self):
+        for entry_point in ENTRY_POINTS:
+            with self.subTest(entry_point=entry_point):
+                text = (ROOT / entry_point).read_text()
+                for fenced in re.findall(r"```bash\n(.*?)\n```", text, re.S):
+                    self.assertNotIn("worktree remove", fenced)
 
     def test_reset_delegates_branch_pruning(self):
         for entry_point in RESET_ENTRY_POINTS:

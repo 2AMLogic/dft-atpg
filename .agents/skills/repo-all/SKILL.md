@@ -24,7 +24,7 @@ Orchestrate the hygiene commands in a deliberate order: scan, public-surface scr
 /repo-all                      # Full repo — apply safe fixes across stages, report as you go
 /repo-all --ask                # Confirm findings before applying at every stage
 /repo-all packages/core        # Scope the read-only scans to one subtree
-/repo-all --prune              # Also remove confirmed-safe worktrees; keep local branches (passed to reset)
+/repo-all --prune              # Also check worktrees and branches, keeping both (passed to reset)
 /repo-all --caches             # Also clear regenerable caches in the Tidy stage (passed to tidy; off by default)
 ```
 
@@ -51,7 +51,7 @@ git ls-files --error-unmatch -- "$path" >/dev/null 2>&1 && echo tracked || echo 
 
 ### 2. Sync early, if and only if nothing can be lost (see [[reset]])
 
-[[reset]] has two halves: **Sync-and-switch** (reversible): `git fetch`, checkout default, `git pull --ff-only`; and **Pruning** (gated): stash/worktree removal and branch review, stays in stage 7. Check branch state before Docs runs:
+[[reset]] has two halves: **Sync-and-switch** (reversible): `git fetch`, checkout default, `git pull --ff-only`; and **Pruning** (gated): stash removal and worktree/branch review, stays in stage 7. Check branch state before Docs runs:
 
 ```bash
 current=$(git symbolic-ref --short HEAD 2>/dev/null) || current=""

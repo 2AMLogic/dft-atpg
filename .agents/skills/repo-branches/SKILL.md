@@ -16,15 +16,14 @@ metadata:
 
 # /repo-branches — Branch & Worktree Hygiene
 
-Audit local branches and stale worktrees. After confirmation, `--prune` can
-remove clean stale worktrees. Branches with verified landing evidence are
-reported for manual review.
+Audit local branches and stale worktrees. `--prune` checks each candidate and
+reports it for manual review. It removes no worktree and deletes no branch.
 
 ## Usage
 
 ```
 /repo-branches                   # Full audit
-/repo-branches --prune           # Remove confirmed clean stale worktrees and report branches
+/repo-branches --prune           # Check stale worktrees and branches, and report what was kept
 ```
 
 ## Steps
@@ -196,7 +195,7 @@ The last two tags mark the branch as UNKNOWN.
 ### 5. Verify branch evidence and check `--prune` worktree candidates
 
 Run the containment check for each branch candidate. With `--prune`, apply the
-worktree checks below before removing any worktree.
+worktree checks below before reporting a worktree as a removal candidate.
 
 The check resolves its two branches once, then runs in two stages, plus a fixed
 failure direction.
@@ -388,14 +387,11 @@ line of report noise; a branch wrongly deleted costs the work. Arm 4b's
 missing-commit answer is the one non-zero exit that is expected: its block has
 already turned it into a zero count, which is not 5c.
 
-With `--prune`, ask for confirmation before removing stale worktrees. For
-each worktree about to be removed, refuse if it has uncommitted changes —
-that work exists nowhere else. A `git status` that **exits non-zero** (a broken
-submodule gitfile, a corrupt index, a locked repo) prints nothing, which is not
-"clean": it is the same 5c failure as every other arm, so the worktree is
-UNKNOWN / KEEP and is never removed. A pending handoff note is gitignored, so
-`git status` does not show it and `git worktree remove` would delete it. Keep
-any worktree that holds one:
+Keep every worktree. A session can write a handoff note at any moment before
+the directory is deleted. The note is gitignored, so `git worktree remove` would
+delete it, and Git offers no lock that the writer and the remover both honor.
+
+With `--prune`, run this block for each stale worktree and report its result:
 
 ```bash
 rc=0; wt_status=$(git -C <path> status --porcelain 2>&1) || rc=$?
@@ -404,11 +400,14 @@ if [ "$rc" -ne 0 ]; then
 elif [ -e <path>/.claude/handoff.md ] || [ -L <path>/.claude/handoff.md ]; then
   echo "KEEP <path>: pending handoff note (.claude/handoff.md)"
 elif [ -n "$wt_status" ]; then
-  echo "SKIP <path>: uncommitted changes — resolve before removing"
+  echo "KEEP <path>: uncommitted changes"
 else
-  git worktree remove <path>          # no --force; only remove clean worktrees
+  echo "KEEP <path>: clean, candidate for manual removal"
 fi
 ```
+
+A clean candidate is for the operator to remove, after ending every session in
+it and checking again for `.claude/handoff.md`. Do not remove it for them.
 
 If the operator wants to retry past a submodule problem, `git status
 --porcelain --ignore-submodules=all` may be offered in the report as an
@@ -430,19 +429,19 @@ bash .claude/skills/repo/scripts/prune-branch.sh "$branch" "<branch-sha>"
 ```
 
 Exit 1 reports KEEP. Record the reason and the branch's containment tag.
-Summarize which worktrees were removed and which branches were kept.
+Summarize which worktrees and branches were kept, and why.
 
 ### 6. If no `--prune` flag
 
 End with:
 ```
-To review stale worktrees for removal, run: /repo-branches --prune
+To check stale worktrees before removing them yourself, run: /repo-branches --prune
 To investigate an unknown branch, use its inventory assignment and run: git log --oneline -5 "refs/heads/$branch"
 ```
 
 ## Safety Rules
 
-1. **Keep local branches during automatic pruning.**
+1. **Keep local branches and worktrees during automatic pruning.**
 2. **Treat branches checked out in any worktree or with open PRs as protected.**
 3. **Treat long-lived branches named in the repo's docs as protected.**
 4. **Always report before deleting** — the user must see the full list before `--prune` acts
