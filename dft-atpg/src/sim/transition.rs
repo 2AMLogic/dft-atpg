@@ -39,6 +39,14 @@
 //! frames from the scan chains instead. Everything after frame 1 is the
 //! same code.
 //!
+//! The faults of a class of
+//! [`CollapsedTransitionFaults`](crate::fault::CollapsedTransitionFaults)
+//! ask for the same launch and give frame 2 the same response, so a batch
+//! detects every member of a class on the same patterns, here and under
+//! launch on shift. [`with_faults`](TransitionSimulator::with_faults)
+//! therefore takes the representatives alone for a collapsed run, and
+//! every detection of a representative is a detection of its class.
+//!
 //! ```
 //! use dft_atpg::fault::{FaultSite, GateKind, NetlistBuilder};
 //! use dft_atpg::sim::{Pattern, TransitionSimulator, Tri};
@@ -138,9 +146,11 @@ impl TransitionBatchReport {
 ///
 /// Built by [`new`](TransitionSimulator::new) for the uncollapsed
 /// [`transition_faults`] or by [`with_faults`](TransitionSimulator::with_faults)
-/// for a chosen list. The faults a batch detects leave the worklist when
-/// the batch ends. A netlist without scan cells never detects one: with
-/// the primary inputs held, no site changes between the frames.
+/// for a chosen list, such as the representatives of
+/// [`CollapsedTransitionFaults`](crate::fault::CollapsedTransitionFaults).
+/// The faults a batch detects leave the worklist when the batch ends. A
+/// netlist without scan cells never detects one: with the primary inputs
+/// held, no site changes between the frames.
 pub struct TransitionSimulator<'a> {
     /// Evaluates frame 1, fault-free, and keeps its good value of every
     /// net.
@@ -155,7 +165,10 @@ impl<'a> TransitionSimulator<'a> {
     }
 
     /// Creates a simulator for `faults` of `netlist`, in raw fault order
-    /// and without repeats.
+    /// and without repeats. The representatives of
+    /// [`CollapsedTransitionFaults`](crate::fault::CollapsedTransitionFaults)
+    /// give a collapsed run: a class is detected exactly when its
+    /// representative is.
     ///
     /// # Panics
     ///
