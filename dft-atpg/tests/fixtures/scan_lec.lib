@@ -1,0 +1,25 @@
+/* Provenance: original construction. The one cell the scan equivalence
+   test of dft-atpg instantiates, written from the published Liberty syntax
+   (Si2, Liberty Reference Manual: the library, cell, pin and ff groups and
+   their attributes). No foundry, vendor or other tool's library is copied.
+   The cell is a flip-flop without reset or set: a synchronous reset is
+   folded into the data ahead of it by the test. */
+library ( scan_lec ) {
+  cell ( DFF ) {
+    ff ( IQ, IQN ) {
+      next_state : "D";
+      clocked_on : "CK";
+    }
+    pin ( Q ) {
+      direction : output;
+      function : "IQ";
+    }
+    pin ( D ) {
+      direction : input;
+    }
+    pin ( CK ) {
+      direction : input;
+      clock : true;
+    }
+  }
+}

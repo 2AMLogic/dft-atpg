@@ -29,7 +29,7 @@ Manufactured silicon requires structural test patterns with measured fault cover
 
 Every module is tested against analytical and synthetic networks with known exact
 answers and differentially checked against `iapyx` and Icarus Verilog fault-injected gate-level simulation (run strictly as external black-box binaries) and analytical combinational benchmark circuits with exact fault-equivalence classes — sharing zero
-oracle source code.
+oracle source code. Scan insertion is proved to keep the function of the design before it, and to shift every chain in the map order, by `formal-lec` run as an external black-box binary.
 
 ## Command line
 

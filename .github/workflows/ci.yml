@@ -75,18 +75,22 @@ jobs:
           key: oracles-noble-amd64-${{ hashFiles('scripts/setup-oracles.sh') }}
       - name: Install pinned oracle binaries
         run: scripts/setup-oracles.sh >> "$GITHUB_PATH"
+      - name: Build the pinned formal-lec
+        run: scripts/setup-formal-lec.sh >> "$GITHUB_PATH"
       - name: Show oracle versions
         run: |
           iverilog -V
           vvp -V
           yosys -V
+          set -o pipefail
+          formal-lec --help | head -n 1
       - name: Run live comparisons including the wasm replays
         env:
           DFT_ATPG_REQUIRE_ORACLES: "1"
         run: |
           cargo test -p dft-atpg --lib export:: -- --nocapture
           cargo test -p dft-atpg-wasm --lib -- --nocapture
-          cargo test -p dft-atpg --test 'icarus_*' --test 'yosys_*' -- --nocapture
+          cargo test -p dft-atpg --test 'icarus_*' --test 'yosys_*' --test 'formal_lec_*' -- --nocapture
           cargo test -p dft-atpg --test cli -- --nocapture
       - name: Verify failures with each tool missing
         run: python3 scripts/test_oracle_probes.py

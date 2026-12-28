@@ -116,9 +116,11 @@ Then milestone 2 (#2), stuck-at ATPG:
   stuck-at oracle (after #12, #13 and #14). This closes #3.
 - The parts of [`README.md` §The plan](README.md#the-plan) that no issue
   covers yet:
-  - Milestone 3's check of non-scan equivalence through
-    `formal-lec`-compatible miters. #13 tests behaviour with scan disabled by
-    simulation on a fixture.
+  - Milestone 3's check of non-scan equivalence through `formal-lec`: #120
+    runs `formal-lec comb` as an external black-box binary on the fixtures
+    of #13, written as flat netlists from the `Design` API. Not covered by
+    any issue: the Verilog that `Stitched::verilog` writes, whose `always`
+    blocks are outside what the reader of `formal-lec` takes.
   - Milestone 5's IEEE 1450 STIL export, parallel-load scan testbenches, the
     `iapyx` oracle run, and the rest of the fault dictionary / backtrace
     diagnosis: #69 ranks stuck-at classes from a failure log, #119 ranks
@@ -164,5 +166,5 @@ Ruled out by [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`CLAUDE.md`](CLAUDE.md):
 
 1. Milestone 4 (launch-on-capture and launch-on-shift transition-delay ATPG) now has #53, filed once #15 had closed, for the fault list and the two-frame simulator, and #67 for launch-on-capture generation. Do launch on shift and `chronos` slack weighting follow in one issue or in separate ones?
 2. Milestone 5 names IEEE 1450 STIL export, parallel-load testbenches and a fault dictionary / backtrace diagnosis locator, but #3 covers only serial Verilog replay. Which of the three comes first after #15, and is diagnosis in scope for the first usable release?
-3. Milestone 3 says scan insertion is verified "via `formal-lec`-compatible miters", while #13 accepts on simulation of a fixture. Is the miter check a required follow-up to #13, and which miter format does it target?
+3. Milestone 3 says scan insertion is verified "via `formal-lec`-compatible miters", while #13 accepts on simulation of a fixture. #120 settles the miter format: flat structural Verilog over a small Liberty library, compared by `formal-lec comb` as an external black-box binary. Is a check of the Verilog that `Stitched::verilog` writes also required, which needs a reader for its `always` blocks?
 4. The README names both `iapyx` and Icarus Verilog as oracles, but every filed oracle test (#14, #15) uses only `iverilog`/`vvp`. Is an `iapyx` fault-injected run required before a milestone is called done, or is Icarus alone sufficient for now?
