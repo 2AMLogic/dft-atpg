@@ -49,7 +49,7 @@
 //! | `WaveformTable` | `Period` | Clock `P` | Compare window |
 //! |---|---|---|---|
 //! | `shift` | `10ns` | rises at `5ns`, falls at `7ns` | `1ns` to `4ns`, before the edge |
-//! | `shift_launch` | `9ns` | rises at `5ns`, falls at `7ns` | `7ns` to `8ns`, after the launch edge |
+//! | `shift_launch` | `9ns` | rises at `5ns`, falls at `7ns` | `7ns` until `8.5ns`, active at the `8ns` bench sample |
 //! | `at_speed` | `4ns` | rises at `0ns`, falls at `1ns` | `2ns` to `3ns`, between two edges |
 //!
 //! The `shift_launch` table and procedure are written for a list that
@@ -83,7 +83,7 @@
 //!    | `0ns` | `scan_en` rises and `scan_in` and the primary inputs take the bits of the call | the vector data of `V` (21), with `#` replaced by the `Call` (22, 24.5) |
 //!    | `5ns` | the launch edge rises | the drive events of a waveform (18.2, Table 9) |
 //!    | `7ns` | the clock falls and `scan_en` falls with it, 2ns after the launch | `scan_en` stays driven from its `U` to this `D` (18.4) |
-//!    | `7ns` to `8ns` | the primary outputs are compared, the window of `at_speed` after a launch | `l` and `h` open a window that `X` closes (18.2, Table 10) |
+//!    | `7ns` to `8.5ns` | the primary outputs are compared at the bench sample (launch + 3ns) and masked before capture | `l` and `h` open a window that `X` closes (18.2, Table 10) |
 //!    | `9ns` | `W "at_speed"`: the capture edge rises with `scan_en` at 0 and the compares masked | the `Period` of a `WaveformTable` (18) and the `W` statement (23) |
 //!
 //! # Shifts
@@ -570,7 +570,7 @@ impl<'a> Stil<'a> {
                 "9ns",
                 ("5ns", "7ns"),
                 Some("7ns"),
-                ("7ns", "8ns"),
+                ("7ns", "8500ps"),
             );
         }
         self.write_table(out, "at_speed", "4ns", ("0ns", "1ns"), None, ("2ns", "3ns"));

@@ -227,7 +227,7 @@ struct Chain {
     clock: String,
 }
 
-/// One waveform: the character that selects it and its events in ns.
+/// One waveform: the character that selects it and its events in ps.
 #[derive(Clone, Debug, PartialEq)]
 struct Waveform {
     selector: char,
@@ -271,18 +271,21 @@ struct Document {
     block_order: Vec<String>,
 }
 
-/// Returns the time a quoted time expression names, in ns.
-fn nanoseconds(text: &str) -> i64 {
+const PS_PER_NS: i64 = 1_000;
+
+/// Returns the time a quoted time expression names, in ps.
+fn picoseconds(text: &str) -> i64 {
     let split = text
         .find(|c: char| c.is_ascii_alphabetic())
         .unwrap_or(text.len());
     let (number, unit) = text.split_at(split);
     let number: i64 = number.parse().expect("a number of time units");
     match unit {
-        "s" => number * 1_000_000_000,
-        "ms" => number * 1_000_000,
-        "us" => number * 1_000,
-        "ns" => number,
+        "s" => number * 1_000_000_000 * PS_PER_NS,
+        "ms" => number * 1_000_000 * PS_PER_NS,
+        "us" => number * 1_000 * PS_PER_NS,
+        "ns" => number * PS_PER_NS,
+        "ps" => number,
         other => panic!("`{other}` is not a time unit"),
     }
 }
@@ -383,7 +386,7 @@ fn read(text: &str) -> Document {
                     };
                     for statement in table.block.as_ref().expect("a table has a body") {
                         match statement.keyword().as_str() {
-                            "period" => parsed.period = nanoseconds(statement.word(1)),
+                            "period" => parsed.period = picoseconds(statement.word(1)),
                             "waveforms" => {
                                 for owner in statement.block.as_ref().expect("a Waveforms block") {
                                     let mut entries: Vec<Waveform> = Vec::new();
@@ -403,7 +406,7 @@ fn read(text: &str) -> Document {
                                                     panic!("an event has a quoted time and an event character");
                                                 };
                                                 assert!(matches!(event.as_str(), "D" | "U" | "l" | "h" | "X"));
-                                                (nanoseconds(time), event.clone())
+                                                (picoseconds(time), event.clone())
                                             }).collect(),
                                         };
                                         entries.push(waveform);
@@ -502,7 +505,7 @@ impl Document {
     }
 }
 
-/// One vector as run: its table, start time and timed events in ns.
+/// One vector as run: its table, start time and timed events in ps.
 #[derive(Clone, Debug)]
 struct Vector {
     table: String,
@@ -902,7 +905,7 @@ impl<'a> Runner<'a> {
             .strip_prefix('#')
             .and_then(|rest| rest.strip_suffix(';'))
         {
-            self.time += delay.parse::<i64>().expect("a delay");
+            self.time += delay.parse::<i64>().expect("a delay") * PS_PER_NS;
         } else if let Some((net, literal)) = line.split_once(" = ") {
             let bits = literal
                 .strip_suffix(';')
@@ -1535,7 +1538,7 @@ fn against_bench(
             .min();
         if fall != bench_fall {
             return Err(format!(
-                "{who}: scan_en falls {}ns after the load begins, the bench {}ns",
+                "{who}: scan_en falls {}ps after the load begins, the bench {}ps",
                 fall.unwrap_or(-1),
                 bench_fall.unwrap_or(-1)
             ));
@@ -1550,7 +1553,7 @@ fn against_bench(
         for (number, (edge, want)) in shift.iter().zip(&load).enumerate() {
             if edge.time - start != want.time - bench_start {
                 return Err(format!(
-                    "{who}: load edge {number} rises {}ns after the first, the bench {}ns",
+                    "{who}: load edge {number} rises {}ps after the first, the bench {}ps",
                     edge.time - start,
                     want.time - bench_start
                 ));
@@ -1586,7 +1589,7 @@ fn against_bench(
         for pair in 1..run.len() {
             if run[pair].time - run[pair - 1].time != capture[pair].time - capture[pair - 1].time {
                 return Err(format!(
-                    "{who}: a capture edge rises {}ns after the one before, the bench {}ns",
+                    "{who}: a capture edge rises {}ps after the one before, the bench {}ps",
                     run[pair].time - run[pair - 1].time,
                     capture[pair].time - capture[pair - 1].time
                 ));
@@ -1600,7 +1603,7 @@ fn against_bench(
             && run[0].time - last != capture[0].time - bench_last
         {
             return Err(format!(
-                "{who}: the capture rises {}ns after the launch, the bench {}ns",
+                "{who}: the capture rises {}ps after the launch, the bench {}ps",
                 run[0].time - last,
                 capture[0].time - bench_last
             ));
@@ -1609,7 +1612,7 @@ fn against_bench(
             for (port, bit) in &want.ports {
                 if driven_at(&vectors, port, edge.time) != Some(*bit) {
                     return Err(format!(
-                        "{who}: {port} carries {:?} at {}ns, the bench {bit}",
+                        "{who}: {port} carries {:?} at {}ps, the bench {bit}",
                         driven_at(&vectors, port, edge.time),
                         edge.time
                     ));
@@ -1780,8 +1783,8 @@ fn the_document_holds_the_blocks_of_the_subset_in_order() {
     }
     let tables: Vec<&str> = document.tables.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(tables, ["dft_shift", "dft_at_speed"]);
-    assert_eq!(document.tables[0].period, 10);
-    assert_eq!(document.tables[1].period, 4);
+    assert_eq!(document.tables[0].period, 10 * PS_PER_NS);
+    assert_eq!(document.tables[1].period, 4 * PS_PER_NS);
     for table in &document.tables {
         let clock = document.waveforms(&table.name, "clk");
         assert_eq!(
@@ -1798,8 +1801,8 @@ fn the_document_holds_the_blocks_of_the_subset_in_order() {
             .events,
         vec![
             (0, "D".to_owned()),
-            (5, "U".to_owned()),
-            (7, "D".to_owned())
+            (5 * PS_PER_NS, "U".to_owned()),
+            (7 * PS_PER_NS, "D".to_owned())
         ]
     );
     assert_eq!(
@@ -1809,7 +1812,7 @@ fn the_document_holds_the_blocks_of_the_subset_in_order() {
             .find(|w| w.selector == 'P')
             .unwrap()
             .events,
-        vec![(0, "U".to_owned()), (1, "D".to_owned())]
+        vec![(0, "U".to_owned()), (PS_PER_NS, "D".to_owned())]
     );
     let procedures: Vec<&str> = document
         .procedures
@@ -1960,7 +1963,7 @@ fn the_reader_recovers_every_pattern_from_the_document() {
                 for window in &found {
                     // Sampled after the period opens and before its edge.
                     assert!(
-                        window.open >= edge.time - 5 && window.close <= edge.time,
+                        window.open >= edge.time - 5 * PS_PER_NS && window.close <= edge.time,
                         "{window:?}"
                     );
                 }
@@ -2045,7 +2048,7 @@ fn the_reader_recovers_every_pattern_from_the_document() {
                     .all(|w| w.open >= fell && w.close <= capture.time));
                 assert_eq!(
                     capture.time - fell,
-                    5,
+                    5 * PS_PER_NS,
                     "the clock rises 5ns into the capture period"
                 );
             }
@@ -2495,7 +2498,7 @@ fn a_launch_on_shift_is_written_as_the_bench_replays_it() {
         ["load_unload", "capture", "launch_capture", "shift_launch"]
     );
     let table = &document.tables[1];
-    assert_eq!(table.period, 9);
+    assert_eq!(table.period, 9 * PS_PER_NS);
     let events = |signal: &str, selector: char| {
         document
             .waveforms(&table.name, signal)
@@ -2509,18 +2512,21 @@ fn a_launch_on_shift_is_written_as_the_bench_replays_it() {
         events("clk", 'P'),
         [
             (0, "D".to_owned()),
-            (5, "U".to_owned()),
-            (7, "D".to_owned())
+            (5 * PS_PER_NS, "U".to_owned()),
+            (7 * PS_PER_NS, "D".to_owned())
         ]
     );
     assert_eq!(
         events(SCAN_EN, '1'),
-        [(0, "U".to_owned()), (7, "D".to_owned())]
+        [(0, "U".to_owned()), (7 * PS_PER_NS, "D".to_owned())]
     );
-    assert_eq!(events("y", 'H'), [(7, "h".to_owned()), (8, "X".to_owned())]);
+    assert_eq!(
+        events("y", 'H'),
+        [(7 * PS_PER_NS, "h".to_owned()), (8_500, "X".to_owned())]
+    );
     assert_eq!(
         events("io", 'L'),
-        [(7, "l".to_owned()), (8, "X".to_owned())]
+        [(7 * PS_PER_NS, "l".to_owned()), (8_500, "X".to_owned())]
     );
     assert_eq!(events("io", '1'), [(0, "U".to_owned())]);
     assert_eq!(events("scan_in[0]", '1'), [(0, "U".to_owned())]);
@@ -2574,7 +2580,7 @@ fn a_launch_on_shift_is_written_as_the_bench_replays_it() {
         let launch = run.last().unwrap();
         assert_eq!(
             launch.time - run[run.len() - 2].time,
-            10,
+            10 * PS_PER_NS,
             "{who}: the launch rises 10ns after the shift edge before it"
         );
         assert_eq!(vectors[launch.vector].table, "dft_shift_launch");
@@ -2585,12 +2591,12 @@ fn a_launch_on_shift_is_written_as_the_bench_replays_it() {
         );
         assert_eq!(
             first_drive_after(&vectors, "clk", "D", launch.time),
-            Some(launch.time + 2),
+            Some(launch.time + 2 * PS_PER_NS),
             "{who}: the launch pulse ends 2ns after the launch"
         );
         assert_eq!(
             first_drive_after(&vectors, SCAN_EN, "D", launch.time),
-            Some(launch.time + 2),
+            Some(launch.time + 2 * PS_PER_NS),
             "{who}: scan_en falls 2ns after the launch"
         );
         assert!(
@@ -2609,14 +2615,16 @@ fn a_launch_on_shift_is_written_as_the_bench_replays_it() {
             .rfind(|edge| edge.pattern == index && edge.enable && !edge.unloading)
             .unwrap()
             .time;
-        let samples: Vec<i64> = bench
+        let samples: Vec<&ReplayCompare> = bench
             .compares
             .iter()
             .filter(|compare| compare.pattern == index && compare.unload.is_none())
-            .map(|compare| compare.time - bench_launch)
             .collect();
         assert!(
-            !samples.is_empty() && samples.iter().all(|&sample| sample == 3),
+            !samples.is_empty()
+                && samples
+                    .iter()
+                    .all(|sample| sample.time - bench_launch == 3 * PS_PER_NS),
             "{who}: the bench samples at launch + 3: {samples:?}"
         );
         let bench_capture = bench
@@ -2624,7 +2632,7 @@ fn a_launch_on_shift_is_written_as_the_bench_replays_it() {
             .iter()
             .find(|edge| edge.pattern == index && !edge.enable)
             .unwrap();
-        assert_eq!(bench_capture.time - bench_launch, 4);
+        assert_eq!(bench_capture.time - bench_launch, 4 * PS_PER_NS);
 
         // The next rising edge is the one functional capture, 4ns after
         // the launch, with scan_en at 0.
@@ -2634,7 +2642,7 @@ fn a_launch_on_shift_is_written_as_the_bench_replays_it() {
             "{who}: one functional edge"
         );
         let capture = timing.captures[index][0];
-        assert_eq!(capture.time - launch.time, 4, "{who}: at speed");
+        assert_eq!(capture.time - launch.time, 4 * PS_PER_NS, "{who}: at speed");
         assert_eq!(vectors[capture.vector].table, "dft_at_speed");
         assert_eq!(
             driven_at(&vectors, SCAN_EN, capture.time),
@@ -2661,14 +2669,21 @@ fn a_launch_on_shift_is_written_as_the_bench_replays_it() {
             })
             .collect();
         assert_eq!(compared.len(), samples.len(), "{who}: a window per sample");
-        for window in &compared {
-            assert!(
-                window.open <= launch.time + 3
-                    && launch.time + 3 <= window.close
-                    && window.close <= capture.time,
-                "{who}: {window:?}"
+        for sample in samples {
+            let at = launch.time + (sample.time - bench_launch);
+            let window = compared
+                .iter()
+                .find(|window| window.signal == sample.signal);
+            assert_eq!(
+                window
+                    .filter(|w| (w.open..w.close).contains(&at))
+                    .map(|w| w.value),
+                Some(sample.expected),
+                "{who}: {} at the bench sample {at}ps, window {window:?}",
+                sample.signal
             );
         }
+        assert!(compared.iter().all(|w| w.close <= capture.time));
         for signal in INPUTS {
             assert_eq!(
                 driven_at(&vectors, signal, launch.time),
@@ -2711,7 +2726,7 @@ fn a_launch_whose_scan_enable_falls_a_shift_cycle_early_differs_from_the_bench()
     let falls = first_drive_after(&vectors, SCAN_EN, "D", start).unwrap() - start;
     assert_eq!(
         fell - falls,
-        10,
+        10 * PS_PER_NS,
         "the scan enable falls one shift cycle early"
     );
     let difference = against_bench(&early, &verilog, &tests, &stitched)
@@ -2719,7 +2734,7 @@ fn a_launch_whose_scan_enable_falls_a_shift_cycle_early_differs_from_the_bench()
     assert_eq!(
         difference,
         format!(
-            "pattern {index} ({}): scan_en falls {falls}ns after the load begins, the bench {fell}ns",
+            "pattern {index} ({}): scan_en falls {falls}ps after the load begins, the bench {fell}ps",
             tests[index].name
         )
     );
