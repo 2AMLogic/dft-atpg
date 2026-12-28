@@ -9,6 +9,11 @@ set -euo pipefail
 rev=dae50dd64eb201ae5ad4e76cc2d659d81db054a5
 
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/dft-atpg/oracles/formal-lec-$rev"
+# Keep the lock beside the clone so that retrying an incomplete build
+# cannot unlink the lock held by another installer.
+mkdir -p "$(dirname "$cache")"
+exec 9>"$cache.lock"
+flock -x 9
 source="$cache/formal-lec"
 if [[ ! -x "$source/target/release/formal-lec" ]]; then
     rm -rf "$cache"

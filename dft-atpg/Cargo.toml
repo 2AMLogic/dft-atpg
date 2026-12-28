@@ -19,3 +19,6 @@ doc = false
 
 [dependencies]
 chronos = { git = "https://github.com/2AMLogic/chronos", rev = "f51958c2a77b8a2791b63d4e15d7c27ced36df23", default-features = false }
+
+[dev-dependencies]
+serde_json = "1"

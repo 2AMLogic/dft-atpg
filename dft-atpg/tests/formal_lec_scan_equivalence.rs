@@ -87,7 +87,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -813,11 +813,11 @@ fn scratch() -> PathBuf {
 
 /// Runs `formal-lec comb` on the files of `dir` until it exits or
 /// [`BUDGET`] runs out, and returns its exit status with what it wrote.
-/// The output goes through a file, so a process that writes much never
+/// Each stream goes to its own file, so a process that writes much never
 /// waits for a reader. A process out of budget is killed.
-fn run(dir: &Path) -> Result<(ExitStatus, String), Failure> {
-    let log = File::create(dir.join("formal-lec.log")).expect("create the log of the process");
-    let errors = log.try_clone().expect("share the log of the process");
+fn run(dir: &Path) -> Result<Output, Failure> {
+    let report = dir.join("report.json");
+    let diagnostics = dir.join("formal-lec.log");
     let mut child = Command::new(PROGRAM)
         .args([
             "comb",
@@ -832,8 +832,8 @@ fn run(dir: &Path) -> Result<(ExitStatus, String), Failure> {
         ])
         .current_dir(dir)
         .stdin(Stdio::null())
-        .stdout(log)
-        .stderr(errors)
+        .stdout(File::create(&report).expect("create the report file"))
+        .stderr(File::create(&diagnostics).expect("create the diagnostics file"))
         .spawn()
         .map_err(Failure::Launch)?;
     let deadline = Instant::now() + BUDGET;
@@ -855,32 +855,42 @@ fn run(dir: &Path) -> Result<(ExitStatus, String), Failure> {
             }
         }
     };
-    let output =
-        std::fs::read_to_string(dir.join("formal-lec.log")).expect("read the log of the process");
-    Ok((status, output))
-}
-
-/// The value of the `verdict` member of the JSON line `report`, which is
-/// one of `equivalent`, `non_equivalent` and `unknown` when the program
-/// compared the netlists, and absent when it did not.
-fn verdict(report: &str) -> Option<Verdict> {
-    const KEY: &str = "\"verdict\":\"";
-    let rest = &report[report.find(KEY)? + KEY.len()..];
-    let end = rest.find('"')?;
-    Some(match &rest[..end] {
-        "equivalent" => Verdict::Equivalent,
-        "non_equivalent" => Verdict::NonEquivalent,
-        "unknown" => Verdict::Unknown,
-        _ => return None,
+    Ok(Output {
+        status,
+        stdout: std::fs::read(report).expect("read the report"),
+        stderr: std::fs::read(diagnostics).expect("read the diagnostics"),
     })
 }
 
-/// The exit status `formal-lec` ends with for `verdict`.
-fn code(verdict: Verdict) -> i32 {
-    match verdict {
-        Verdict::Equivalent => 0,
-        Verdict::NonEquivalent => 1,
-        Verdict::Unknown => 2,
+/// Read the complete stdout report and check the status of the same process.
+fn checked_verdict(stdout: &[u8], status: Option<i32>) -> Result<Verdict, String> {
+    let report: serde_json::Value =
+        serde_json::from_slice(stdout).map_err(|error| format!("invalid JSON report: {error}"))?;
+    let (verdict, expected) = match report.get("verdict").and_then(|value| value.as_str()) {
+        Some("equivalent") => (Verdict::Equivalent, 0),
+        Some("non_equivalent") => (Verdict::NonEquivalent, 1),
+        Some("unknown") => (Verdict::Unknown, 2),
+        _ => return Err("no recognized top-level verdict".into()),
+    };
+    if status != Some(expected) {
+        return Err(format!(
+            "the {verdict:?} verdict requires exit status {expected}"
+        ));
+    }
+    Ok(verdict)
+}
+
+#[test]
+fn only_a_complete_stdout_report_with_a_matching_status_gives_a_verdict() {
+    let nested = br#"{"diagnostic":{"verdict":"non_equivalent"},"verdict":"unknown"}"#;
+    assert!(checked_verdict(nested, Some(1)).is_err());
+    assert_eq!(checked_verdict(nested, Some(2)), Ok(Verdict::Unknown));
+    for invalid in [
+        r#"{"diagnostic":{"verdict":"equivalent"}}"#,
+        r#"{"verdict":"equivalent"} {"verdict":"unknown"}"#,
+        r#"{"verdict":"equivalent""#,
+    ] {
+        assert!(checked_verdict(invalid.as_bytes(), Some(0)).is_err());
     }
 }
 
@@ -896,7 +906,7 @@ fn compare(case: &str, gold: &str, gate: &str) -> Verdict {
     let dir = scratch();
     std::fs::write(dir.join("gold.v"), gold).expect("write the reference");
     std::fs::write(dir.join("gate.v"), gate).expect("write the netlist under test");
-    let (status, output) = match run(&dir) {
+    let output = match run(&dir) {
         Ok(run) => run,
         Err(Failure::Launch(error)) => panic!(
             "{case}: cannot run `{PROGRAM}`: {error}; its netlists are in {}",
@@ -907,18 +917,15 @@ fn compare(case: &str, gold: &str, gate: &str) -> Verdict {
             dir.display()
         ),
     };
-    let verdict = verdict(&output).unwrap_or_else(|| {
+    let verdict = checked_verdict(&output.stdout, output.status.code()).unwrap_or_else(|error| {
         panic!(
-            "{case}: `{PROGRAM}` gave no verdict, exit status {status}; its netlists are in {}\n{output}",
-            dir.display()
+            "{case}: {error} ({status}); netlists in {dir}\nstdout: {stdout}\nstderr: {stderr}",
+            status = output.status,
+            dir = dir.display(),
+            stdout = String::from_utf8_lossy(&output.stdout),
+            stderr = String::from_utf8_lossy(&output.stderr),
         )
     });
-    assert_eq!(
-        status.code(),
-        Some(code(verdict)),
-        "{case}: the exit status disagrees with the report; the netlists are in {}\n{output}",
-        dir.display()
-    );
     std::fs::remove_dir_all(&dir).expect("remove the directory of the comparison");
     verdict
 }

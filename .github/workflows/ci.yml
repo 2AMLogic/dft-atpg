@@ -75,8 +75,12 @@ jobs:
           key: oracles-noble-amd64-${{ hashFiles('scripts/setup-oracles.sh') }}
       - name: Install pinned oracle binaries
         run: scripts/setup-oracles.sh >> "$GITHUB_PATH"
-      - name: Build the pinned formal-lec
-        run: scripts/setup-formal-lec.sh >> "$GITHUB_PATH"
+      - name: Verify concurrent setup of the pinned formal-lec
+        run: |
+          scripts/setup-formal-lec.sh >> "$GITHUB_PATH" &
+          first=$!
+          scripts/setup-formal-lec.sh > /dev/null
+          wait "$first"
       - name: Show oracle versions
         run: |
           iverilog -V
