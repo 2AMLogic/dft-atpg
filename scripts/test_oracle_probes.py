@@ -24,6 +24,10 @@ CASES = {
         ICARUS,
     ),
     "yosys_mapped_verilog": ("yosys_maps_a_mux", ("yosys",)),
+    "formal_lec_scan_equivalence": (
+        "formal_lec_proves_every_stitched_design_keeps_its_function_with_scan_disabled",
+        ("formal-lec",),
+    ),
 }
 
 
@@ -31,7 +35,7 @@ def build_tests():
     # Compile with the normal PATH. Only the test process sees the reduced PATH.
     build = subprocess.check_output(
         ["cargo", "test", "--workspace", "--lib", "--no-run", "--message-format=json"]
-        + ["--test", "icarus_*", "--test", "yosys_*"]
+        + ["--test", "icarus_*", "--test", "yosys_*", "--test", "formal_lec_*"]
     )
     return {
         item["target"]["name"]: item["executable"]
