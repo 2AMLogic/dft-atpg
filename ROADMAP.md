@@ -59,7 +59,12 @@ replayed against Icarus Verilog. #114 groups the transition faults into
 equivalence classes
 ([`dft-atpg/src/fault/transition.rs`](dft-atpg/src/fault/transition.rs)),
 and the launch-on-capture flow targets one representative per class while
-reporting coverage over every fault. Slack weighting has no issue yet.
+reporting coverage over every fault. #119 adds transition fault diagnosis
+from the failing responses of an at-speed test
+([`dft-atpg/src/diagnosis/transition.rs`](dft-atpg/src/diagnosis/transition.rs)):
+every transition fault class is simulated over the two frames of each
+test, launch on capture or on shift, against the failures a tester saw and
+ranked. Slack weighting has no issue yet.
 
 ## Now
 
@@ -113,9 +118,9 @@ Then milestone 2 (#2), stuck-at ATPG:
     which refuses it.
   - Milestone 5's IEEE 1450 STIL export, parallel-load scan testbenches, the
     `iapyx` oracle run, and the rest of the fault dictionary / backtrace
-    diagnosis: #69 ranks stuck-at classes from a failure log, and a stored
-    dictionary, bridging, open and transition fault diagnosis have no issue
-    yet.
+    diagnosis: #69 ranks stuck-at classes from a failure log, #119 ranks
+    transition classes from the failures of an at-speed test, and a stored
+    dictionary, bridging and open fault diagnosis have no issue yet.
 
 ## Blocked and waiting
 

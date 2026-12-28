@@ -3,10 +3,13 @@
 //! Written by hand with a fixed key order, so the same diagnosis gives
 //! the same text. Written from scratch for this crate.
 
-use crate::fault::{FaultSite, Netlist, StuckAtFault};
+use crate::fault::{FaultSite, Netlist, StuckAtFault, TransitionFault};
 use crate::json::escaped;
 
-use super::{Candidate, Diagnosis, SCHEMA};
+use super::{
+    transition::SCHEMA as TRANSITION_SCHEMA, Candidate, Diagnosis, TransitionCandidate,
+    TransitionDiagnosis, SCHEMA,
+};
 
 /// Returns the comma that follows the entry at `index` of `len`.
 fn trailing(index: usize, len: usize) -> &'static str {
@@ -44,13 +47,75 @@ fn fault_json(netlist: &Netlist, fault: StuckAtFault) -> String {
     }
 }
 
-/// Appends one candidate, closed with `closer`.
-fn write_candidate(json: &mut String, netlist: &Netlist, candidate: &Candidate, closer: &str) {
-    let faults = &candidate.equivalent_faults;
+/// Returns one transition fault as a JSON object.
+fn transition_fault_json(netlist: &Netlist, fault: TransitionFault) -> String {
+    let transition = fault.transition.name();
+    match fault.site {
+        FaultSite::Stem(net) => format!(
+            "{{\"transition\": \"{transition}\", \"site\": \"stem\", \"net\": \"{}\"}}",
+            escaped(netlist.net_name(net))
+        ),
+        FaultSite::Pin(pin) => {
+            let observed = netlist.pin(pin);
+            format!(
+                "{{\"transition\": \"{transition}\", \"site\": \"pin\", \"net\": \"{}\", \"pin\": {}, \"reader\": \"{}\"}}",
+                escaped(netlist.net_name(observed.net)),
+                pin.0,
+                escaped(&observed.sink.to_string())
+            )
+        }
+    }
+}
+
+/// What a ranked candidate lets the JSON write: its three counts and its
+/// raw faults.
+trait Ranked {
+    /// The fault of the class.
+    type Fault: Copy;
+    /// The `matched`, `missed` and `extra` counts.
+    fn counts(&self) -> (usize, usize, usize);
+    /// Every raw fault of the class, in raw order.
+    fn faults(&self) -> &[Self::Fault];
+}
+
+impl Ranked for Candidate {
+    type Fault = StuckAtFault;
+
+    fn counts(&self) -> (usize, usize, usize) {
+        (self.matched, self.missed, self.extra)
+    }
+
+    fn faults(&self) -> &[StuckAtFault] {
+        &self.equivalent_faults
+    }
+}
+
+impl Ranked for TransitionCandidate {
+    type Fault = TransitionFault;
+
+    fn counts(&self) -> (usize, usize, usize) {
+        (self.matched, self.missed, self.extra)
+    }
+
+    fn faults(&self) -> &[TransitionFault] {
+        &self.equivalent_faults
+    }
+}
+
+/// Appends one candidate, closed with `closer`, its faults as
+/// `fault_json` writes them.
+fn write_candidate<C: Ranked>(
+    json: &mut String,
+    candidate: &C,
+    fault_json: impl Fn(C::Fault) -> String,
+    closer: &str,
+) {
+    let (matched, missed, extra) = candidate.counts();
+    let faults = candidate.faults();
     line(json, 2, "{");
-    line(json, 3, &format!("\"matched\": {},", candidate.matched));
-    line(json, 3, &format!("\"missed\": {},", candidate.missed));
-    line(json, 3, &format!("\"extra\": {},", candidate.extra));
+    line(json, 3, &format!("\"matched\": {matched},"));
+    line(json, 3, &format!("\"missed\": {missed},"));
+    line(json, 3, &format!("\"extra\": {extra},"));
     if faults.is_empty() {
         line(json, 3, "\"equivalent_faults\": []");
     } else {
@@ -59,11 +124,7 @@ fn write_candidate(json: &mut String, netlist: &Netlist, candidate: &Candidate, 
             line(
                 json,
                 4,
-                &format!(
-                    "{}{}",
-                    fault_json(netlist, fault),
-                    trailing(index, faults.len())
-                ),
+                &format!("{}{}", fault_json(fault), trailing(index, faults.len())),
             );
         }
         line(json, 3, "]");
@@ -71,12 +132,78 @@ fn write_candidate(json: &mut String, netlist: &Netlist, candidate: &Candidate, 
     line(json, 2, &format!("}}{closer}"));
 }
 
+/// Appends the candidate counts and the ranked candidates.
+fn write_ranked<C: Ranked>(
+    json: &mut String,
+    candidates: usize,
+    exact: usize,
+    ranked: &[C],
+    fault_json: impl Fn(C::Fault) -> String,
+) {
+    line(json, 1, &format!("\"candidates\": {candidates},"));
+    line(json, 1, &format!("\"exact_candidates\": {exact},"));
+    line(
+        json,
+        1,
+        &format!("\"candidates_cut\": {},", candidates - ranked.len()),
+    );
+    if ranked.is_empty() {
+        line(json, 1, "\"ranked\": []");
+    } else {
+        line(json, 1, "\"ranked\": [");
+        for (index, candidate) in ranked.iter().enumerate() {
+            write_candidate(json, candidate, &fault_json, trailing(index, ranked.len()));
+        }
+        line(json, 1, "]");
+    }
+}
+
 /// Returns `diagnosis` as JSON.
 pub(super) fn write(diagnosis: &Diagnosis<'_>) -> String {
     let netlist = diagnosis.netlist;
-    let ranked = &diagnosis.ranked;
     let mut json = String::from("{\n");
     line(&mut json, 1, &format!("\"schema\": \"{SCHEMA}\","));
+    line(
+        &mut json,
+        1,
+        &format!("\"applied\": {},", diagnosis.applied),
+    );
+    line(
+        &mut json,
+        1,
+        &format!("\"failures\": {},", diagnosis.failures),
+    );
+    line(
+        &mut json,
+        1,
+        &format!("\"log_cut\": {},", diagnosis.log_cut),
+    );
+    write_ranked(
+        &mut json,
+        diagnosis.candidates,
+        diagnosis.exact,
+        &diagnosis.ranked,
+        |fault| fault_json(netlist, fault),
+    );
+    json.push_str("}\n");
+    json
+}
+
+/// Returns `diagnosis` as JSON.
+pub(super) fn write_transition(diagnosis: &TransitionDiagnosis<'_>) -> String {
+    let netlist = diagnosis.netlist;
+    let mut json = String::from("{\n");
+    line(
+        &mut json,
+        1,
+        &format!("\"schema\": \"{TRANSITION_SCHEMA}\","),
+    );
+    line(&mut json, 1, "\"fault_model\": \"transition\",");
+    line(
+        &mut json,
+        1,
+        &format!("\"launch\": \"{}\",", diagnosis.scheme.name()),
+    );
     line(
         &mut json,
         1,
@@ -95,27 +222,15 @@ pub(super) fn write(diagnosis: &Diagnosis<'_>) -> String {
     line(
         &mut json,
         1,
-        &format!("\"candidates\": {},", diagnosis.candidates),
+        &format!("\"known_points\": {},", diagnosis.known_points),
     );
-    line(
+    write_ranked(
         &mut json,
-        1,
-        &format!("\"exact_candidates\": {},", diagnosis.exact),
+        diagnosis.candidates,
+        diagnosis.exact,
+        &diagnosis.ranked,
+        |fault| transition_fault_json(netlist, fault),
     );
-    line(
-        &mut json,
-        1,
-        &format!("\"candidates_cut\": {},", diagnosis.candidates_cut()),
-    );
-    if ranked.is_empty() {
-        line(&mut json, 1, "\"ranked\": []");
-    } else {
-        line(&mut json, 1, "\"ranked\": [");
-        for (index, candidate) in ranked.iter().enumerate() {
-            write_candidate(&mut json, netlist, candidate, trailing(index, ranked.len()));
-        }
-        line(&mut json, 1, "]");
-    }
     json.push_str("}\n");
     json
 }

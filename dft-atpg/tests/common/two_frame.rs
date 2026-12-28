@@ -117,13 +117,27 @@ pub fn site_value(netlist: &Netlist, site: FaultSite, values: &[bool]) -> bool {
 /// stuck-at fault the transition becomes: the site forced to the value the
 /// delayed edge starts from changes some observed response.
 pub fn captures(netlist: &Netlist, inputs: &[bool], fault: TransitionFault) -> bool {
+    capture_differences(netlist, inputs, fault)
+        .into_iter()
+        .any(|differs| differs)
+}
+
+/// At which observation pins the frame whose combinational inputs are
+/// `inputs` detects the stuck-at fault the transition becomes: the pin's
+/// good response, and its response with the site forced to the value the
+/// delayed edge starts from, differ there.
+pub fn capture_differences(
+    netlist: &Netlist,
+    inputs: &[bool],
+    fault: TransitionFault,
+) -> Vec<bool> {
     let forced = Some(Forced {
         site: fault.site,
         value: held(fault),
     });
     let good = observations(netlist, &values(netlist, inputs, None), None);
     let faulty = observations(netlist, &values(netlist, inputs, forced), forced);
-    good != faulty
+    good.iter().zip(faulty).map(|(g, f)| *g != f).collect()
 }
 
 /// The brute-force two-frame oracle.

@@ -38,7 +38,9 @@
 //! delayed edge starts from and the second frame detects the stuck-at
 //! fault of that value there. [`LaunchOnShiftSimulator`] applies the same
 //! rule to the two frames of launch on shift: the scan state one shift
-//! before the load is complete, then the loaded state.
+//! before the load is complete, then the loaded state. Both tell where a
+//! fault shows, at every observation pin and for any fault of the netlist:
+//! [`detection_points`](TransitionSimulator::detection_points).
 //!
 //! ```
 //! use dft_atpg::fault::{FaultSite, GateKind, NetlistBuilder};
@@ -435,6 +437,20 @@ impl<'a> FaultSimulator<'a> {
         self.faults.mapping(fault);
         self.differences(fault);
         self.points.clone()
+    }
+
+    /// Returns the lanes of the batch simulated last that definitely
+    /// detect `fault` at any observation pin: the words
+    /// [`detection_points`](Self::detection_points) gives, folded into
+    /// one. As there, nothing is recorded and nothing is dropped.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `fault` names a site outside the netlist's fault
+    /// universe.
+    pub(crate) fn detection_lanes(&mut self, fault: StuckAtFault) -> u64 {
+        self.faults.mapping(fault);
+        self.propagate(fault)
     }
 
     /// Injects `fault` into a copy of the good values, walks the gates
