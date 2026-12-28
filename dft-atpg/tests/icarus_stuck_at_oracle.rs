@@ -88,7 +88,7 @@
 use std::time::{Duration, Instant};
 
 use dft_atpg::atpg::{Flow, Status, TestSet};
-use dft_atpg::export::{Capture, Expect, Pattern as ScanTest, Testbench};
+use dft_atpg::export::{Capture, Expect, Load, Pattern as ScanTest, Testbench};
 use dft_atpg::fault::{Driver, FaultSite, GateKind, NetId, Netlist, ScanCellId, StuckAtFault};
 use dft_atpg::scan::{Clock, Design, DesignBuilder, Reset, Stitched};
 use dft_atpg::sim::{FaultSimulator, Pattern, Tri};
@@ -162,9 +162,9 @@ fn sieve() -> Design {
         .unwrap_or_else(|error| panic!("a valid design was rejected: {error}"))
 }
 
-fn stitch(design: &Design) -> Stitched {
+fn stitch(design: &Design, chains: usize) -> Stitched {
     design
-        .stitch(CHAINS)
+        .stitch(chains)
         .unwrap_or_else(|diagnostics| panic!("a valid design was rejected: {diagnostics:?}"))
 }
 
@@ -415,7 +415,7 @@ fn fixtures(design: &Design) -> Vec<StuckAtFault> {
 #[test]
 fn the_flip_flops_are_chained_by_name_and_not_by_declaration() {
     let design = sieve();
-    let stitched = stitch(&design);
+    let stitched = stitch(&design, CHAINS);
     let declared: Vec<&str> = design
         .flip_flops()
         .iter()
@@ -443,7 +443,7 @@ fn a_pattern_becomes_a_scan_test_placed_by_flip_flop_name() {
     const O: Tri = Tri::Zero;
     const I: Tri = Tri::One;
     let design = sieve();
-    let stitched = stitch(&design);
+    let stitched = stitch(&design, CHAINS);
     // The inputs are clk, a, b, qz, qa, qm. With a = 1, b = 1, qz = 0,
     // qa = 0 and qm = 1: sel = qa = 0, x = sel XOR b = 1, nm = (b + qz)' =
     // 0, dz = x = 1 since b is 1, y = (x qz)' = 1 and w = (qa XOR qz)' =
@@ -470,7 +470,7 @@ fn a_pattern_becomes_a_scan_test_placed_by_flip_flop_name() {
 #[test]
 fn a_fault_is_injected_on_the_lines_that_read_or_drive_its_site() {
     let design = sieve();
-    let stitched = stitch(&design);
+    let stitched = stitch(&design, CHAINS);
     let good = stitched.verilog();
     let changed = |fault: StuckAtFault| {
         let mutant = mutant(&design, &stitched, fault)
@@ -548,7 +548,7 @@ fn a_fault_is_injected_on_the_lines_that_read_or_drive_its_site() {
 #[test]
 fn every_sampled_fault_can_be_injected_and_the_fixtures_are_claimed() {
     let design = sieve();
-    let stitched = stitch(&design);
+    let stitched = stitch(&design, CHAINS);
     let good = stitched.verilog();
     let test_set = Flow::new(design.netlist()).run();
     let sample = sample(design.netlist());
@@ -582,7 +582,7 @@ fn every_sampled_fault_can_be_injected_and_the_fixtures_are_claimed() {
 #[test]
 fn icarus_rejects_every_sampled_mutant_the_flow_claims_to_detect() {
     let design = sieve();
-    let stitched = stitch(&design);
+    let stitched = stitch(&design, CHAINS);
     let test_set = Flow::new(design.netlist()).run();
     let bench = bench(&design, &stitched, test_set.patterns());
     let sample = sample(design.netlist());
@@ -641,7 +641,7 @@ fn icarus_rejects_every_sampled_mutant_the_flow_claims_to_detect() {
 #[test]
 fn icarus_passes_a_mutant_that_has_no_test() {
     let design = sieve();
-    let stitched = stitch(&design);
+    let stitched = stitch(&design, CHAINS);
     let test_set = Flow::new(design.netlist()).run();
     let bench = bench(&design, &stitched, test_set.patterns());
     // `sel` is the same function with `t3` at 0, so this copy differs
@@ -722,7 +722,7 @@ fn a_design_that_does_not_compile_is_an_error() {
         return;
     }
     let design = sieve();
-    let stitched = stitch(&design);
+    let stitched = stitch(&design, CHAINS);
     let test_set = Flow::new(design.netlist()).run();
     let bench = bench(&design, &stitched, test_set.patterns());
     // An operand with no operator after it.
@@ -761,4 +761,88 @@ fn a_replay_that_outlives_its_budget_is_killed_and_is_an_error() {
         started.elapsed() < BUDGET,
         "the run was not stopped at its budget"
     );
+}
+
+/// Every copy a sampled fault of the netlist makes of `stitched`, the
+/// good one first, each with what it is.
+fn copies(design: &Design, stitched: &Stitched) -> Vec<(String, String)> {
+    std::iter::once((stitched.verilog(), "the good design".to_owned()))
+        .chain(sample(design.netlist()).into_iter().filter_map(|fault| {
+            mutant(design, stitched, fault).map(|copy| (copy, describe(design, fault)))
+        }))
+        .collect()
+}
+
+/// The parallel bench judges every pattern as the serial one does, one
+/// pattern at a time, on the good design and on every second faulty copy,
+/// keeping one shift cycle. The two chains hold two and one cells, so one
+/// is the only count below `shift_cycles`; at three, above it, every
+/// pattern is shifted in full, which the good design shows in Icarus.
+#[test]
+fn icarus_judges_every_pattern_alike_in_the_serial_and_the_parallel_bench() {
+    let design = sieve();
+    let stitched = stitch(&design, CHAINS);
+    let test_set = Flow::new(design.netlist()).run();
+    let tests = scan_tests(&design, &stitched, test_set.patterns());
+    if !have_icarus() {
+        return;
+    }
+    // The cells are set and read by their Q nets, which differ from the
+    // names of the flip-flops zeta, alpha and mid: qa and qm are set
+    // directly, and alpha, the first cell of its chain, is read directly
+    // and named by its flip-flop.
+    let verilog = Testbench::with_load(&stitched, tests.clone(), Load::Parallel { kept_shifts: 1 })
+        .expect("the tests fit the design")
+        .verilog();
+    assert!(verilog.contains(" tb_dut.qm = 1'b"), "{verilog}");
+    assert!(verilog.contains("if (tb_dut.qa !== "), "{verilog}");
+    assert!(
+        verilog.contains("scan cell `alpha' after the capture"),
+        "{verilog}"
+    );
+    for flip_flop in ["zeta", "alpha", "mid"] {
+        assert!(
+            !verilog.contains(&format!("tb_dut.{flip_flop}")),
+            "{verilog}"
+        );
+    }
+
+    let copies = copies(&design, &stitched);
+    for copy in every_other(&copies) {
+        forms_agree(&copy.0, &stitched, &tests, 1)
+            .unwrap_or_else(|disagreement| panic!("{}: {disagreement}", copy.1));
+    }
+    forms_agree(&copies[0].0, &stitched, &tests, CHAINS + 1).expect("the good design");
+    announce(&format!(
+        "icarus parallel-load bench: {} patterns judged alike by both forms on the good design \
+         and every second faulty copy, {} copies, at 1 kept shift cycle, and once at {}",
+        tests.len(),
+        every_other(&copies).len(),
+        CHAINS + 1
+    ));
+}
+
+/// With every flip-flop in one chain of three cells, two kept shift
+/// cycles lie between the least count and `shift_cycles`.
+#[test]
+fn icarus_judges_every_pattern_alike_with_two_of_three_shift_cycles_kept() {
+    let design = sieve();
+    let stitched = stitch(&design, 1);
+    assert_eq!(stitched.chain_map().shift_cycles(), 3);
+    let test_set = Flow::new(design.netlist()).run();
+    let tests = scan_tests(&design, &stitched, test_set.patterns());
+    if !have_icarus() {
+        return;
+    }
+    let copies = copies(&design, &stitched);
+    for copy in every_other(&copies) {
+        forms_agree(&copy.0, &stitched, &tests, 2)
+            .unwrap_or_else(|disagreement| panic!("{}: {disagreement}", copy.1));
+    }
+    announce(&format!(
+        "icarus parallel-load bench: one chain: {} patterns judged alike by both forms on {} \
+         copies at 2 kept shift cycles",
+        tests.len(),
+        every_other(&copies).len()
+    ));
 }
