@@ -894,13 +894,43 @@ fn only_a_complete_stdout_report_with_a_matching_status_gives_a_verdict() {
     }
 }
 
+/// Set for the child of the deadline test, which then sleeps.
+const SLEEPER: &str = "DFT_ATPG_PROBE_SLEEPER";
+
+/// The test binary is its own slow program, so the test needs nothing on
+/// `PATH`. Without [`SLEEPER`] the child's half returns at once.
 #[test]
 fn an_availability_probe_that_outlives_its_budget_is_stopped() {
+    if std::env::var_os(SLEEPER).is_some() {
+        std::thread::sleep(Duration::from_secs(30));
+        return;
+    }
+    let mut child = Command::new(std::env::current_exe().expect("find the test binary"));
+    child
+        .args([
+            "--exact",
+            "an_availability_probe_that_outlives_its_budget_is_stopped",
+        ])
+        .env(SLEEPER, "1");
     let started = Instant::now();
-    let error = oracle::output_within(Command::new("sleep").arg("30"), Duration::from_millis(100))
+    let error = oracle::output_within(&mut child, Duration::from_millis(100))
         .expect_err("the probe is still running when its budget ends");
     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
     assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn a_probe_log_never_takes_a_name_that_is_held() {
+    let dir = scratch();
+    let (held, _) = oracle::create_log(&dir, &AtomicUsize::new(0)).expect("create a log");
+    std::fs::write(&held, "not the probe's").expect("fill the file");
+    let (fresh, _) = oracle::create_log(&dir, &AtomicUsize::new(0)).expect("create another");
+    assert_ne!(fresh, held);
+    assert_eq!(
+        std::fs::read_to_string(&held).expect("read the held file"),
+        "not the probe's"
+    );
+    std::fs::remove_dir_all(&dir).expect("remove the directory");
 }
 
 /// Compares `gold` with `gate` and returns the verdict of `formal-lec`.

@@ -2,12 +2,36 @@
 
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Seek};
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// How long an availability probe may run.
 const PROBE_BUDGET: Duration = Duration::from_secs(60);
+
+/// Creates a probe log in `dir` under a name nothing holds yet, numbered by
+/// `counter`. The temporary directory is shared, so a name that is taken,
+/// by a file or a link, is left as it is and the next one is tried.
+pub fn create_log(dir: &Path, counter: &AtomicUsize) -> io::Result<(PathBuf, File)> {
+    loop {
+        let path = dir.join(format!(
+            "dft-atpg-probe-{}-{}",
+            std::process::id(),
+            counter.fetch_add(1, Ordering::Relaxed)
+        ));
+        match File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(log) => return Ok((path, log)),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
 
 /// Runs `command` until it exits or `budget` runs out, and returns its exit
 /// status with what it wrote. A process out of budget is killed and reaped,
@@ -16,17 +40,7 @@ const PROBE_BUDGET: Duration = Duration::from_secs(60);
 /// keep the caller waiting.
 pub fn output_within(command: &mut Command, budget: Duration) -> io::Result<(ExitStatus, Vec<u8>)> {
     static PROBES: AtomicUsize = AtomicUsize::new(0);
-    let path = std::env::temp_dir().join(format!(
-        "dft-atpg-probe-{}-{}",
-        std::process::id(),
-        PROBES.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut log = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&path)?;
+    let (path, mut log) = create_log(&std::env::temp_dir(), &PROBES)?;
     let result = (|| {
         let mut child = command
             .stdin(Stdio::null())
