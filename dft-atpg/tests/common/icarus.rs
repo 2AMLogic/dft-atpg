@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use dft_atpg::export::{Load, Pattern as ScanTest, Testbench};
 use dft_atpg::fault::{
     Driver, FaultSite, GateId, GateKind, Netlist, PinId, ScanCellId, Sink, StuckAtFault,
 };
@@ -468,4 +469,115 @@ pub fn oracle(design: &str, bench: &str) -> Verdict {
         Ok(replay) => verdict(&replay),
         Err(error) => panic!("{error}"),
     }
+}
+
+/// A serial bench and a parallel one that judged a scan test differently,
+/// with what each replay wrote.
+#[derive(Debug)]
+pub struct Disagreement {
+    /// The test, numbered from 0 in the list given, the two benches
+    /// judged differently, or `None` where the parallel bench stopped in
+    /// its chain check and so judged no test.
+    pub pattern: Option<usize>,
+    /// What the replay of the serial bench wrote.
+    pub serial: String,
+    /// What the replay of the parallel bench wrote.
+    pub parallel: String,
+}
+
+impl fmt::Display for Disagreement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.pattern {
+            Some(pattern) => write!(f, "the benches judge pattern {pattern} differently"),
+            None => write!(f, "the parallel bench stops in its chain check"),
+        }?;
+        write!(
+            f,
+            "\nserial bench:\n{}\nparallel bench:\n{}",
+            self.serial, self.parallel
+        )
+    }
+}
+
+/// Where a replay of a bench that takes a list of tests stopped: `None`
+/// where it finished, `Some(None)` where it stopped in a chain check and
+/// `Some(Some(i))` where it stopped at the test `i` of the list, numbered
+/// from 0.
+fn stopped_at(replay: &Replay) -> Option<Option<usize>> {
+    match verdict(replay) {
+        Verdict::Passed => None,
+        Verdict::Mismatch => Some(
+            replay
+                .output
+                .lines()
+                .find_map(|line| line.strip_prefix("mismatch: pattern "))
+                .and_then(|rest| rest.split(' ').next())
+                .map(|number| number.parse().expect("a pattern number")),
+        ),
+    }
+}
+
+/// Replays `tests` on `copy` with the serial bench and with the parallel
+/// bench that keeps `kept` shift cycles, and returns whether the two
+/// judge every test alike.
+///
+/// A bench stops at its first mismatch, so one replay of a list judges
+/// the tests up to the one it stops at. The two benches are therefore
+/// replayed on the tests neither has judged yet until both finish, and
+/// each pair must stop at the same test or both finish: then every test
+/// passed in one exactly when it passed in the other. A parallel bench
+/// that stops in its chain check judges no test and disagrees.
+pub fn forms_agree(
+    copy: &str,
+    stitched: &Stitched,
+    tests: &[ScanTest],
+    kept: usize,
+) -> Result<(), Disagreement> {
+    let replay = |load: Load, tests: &[ScanTest]| {
+        let bench = Testbench::with_load(stitched, tests.to_vec(), load)
+            .unwrap_or_else(|error| panic!("a scan test does not fit the design: {error}"));
+        ICARUS
+            .replay(copy, &bench.verilog())
+            .unwrap_or_else(|error| panic!("{error}"))
+    };
+    let mut judged = 0;
+    while judged < tests.len() {
+        let rest = &tests[judged..];
+        let serial = replay(Load::Serial, rest);
+        let parallel = replay(Load::Parallel { kept_shifts: kept }, rest);
+        let stopped = |replay: &Replay| stopped_at(replay).map(|at| at.map(|at| judged + at));
+        match (stopped(&serial), stopped(&parallel)) {
+            (None, None) => return Ok(()),
+            (Some(Some(a)), Some(Some(b))) if a == b => judged = a + 1,
+            (serial_stops, parallel_stops) => {
+                let pattern = match (serial_stops, parallel_stops) {
+                    (Some(None), _) | (_, Some(None)) => None,
+                    (Some(Some(a)), Some(Some(b))) => Some(a.min(b)),
+                    (Some(Some(a)), None) | (None, Some(Some(a))) => Some(a),
+                    _ => unreachable!("both benches finished"),
+                };
+                return Err(Disagreement {
+                    pattern,
+                    serial: serial.output,
+                    parallel: parallel.output,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The good copy and every second faulty one of `copies`, which lists
+/// the good copy first. A replay is one compile and one run of Icarus
+/// Verilog, so a comparison that replays a copy once per failing pattern
+/// keeps to this sample of the faulty ones: the direct set and read of a
+/// parallel bench are the same on every copy, as a fault changes the
+/// logic around the chains and not the chains.
+pub fn every_other(copies: &[(String, String)]) -> Vec<&(String, String)> {
+    copies
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| index % 2 == 0)
+        .map(|(_, copy)| copy)
+        .collect()
 }

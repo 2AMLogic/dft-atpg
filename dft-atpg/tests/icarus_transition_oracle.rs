@@ -1016,3 +1016,120 @@ fn arguments_that_do_not_fit_one_another_are_refused() {
         })
     );
 }
+
+// --- Parallel load ----------------------------------------------------------
+
+/// Every copy a transition fault makes of `stitched` with its delay, the
+/// good one first, each with what it is.
+fn delayed_copies(design: &Design, stitched: &Stitched) -> Vec<(String, String)> {
+    std::iter::once((stitched.verilog(), "the good design".to_owned()))
+        .chain(transition_faults(design.netlist()).filter_map(|fault| {
+            delayed(design, stitched, fault).map(|copy| (copy, describe(design, fault.stuck_at())))
+        }))
+        .collect()
+}
+
+/// Panics unless the serial bench and the parallel bench that keeps
+/// `kept` shift cycles judge every test alike on `copy`.
+fn agree(copy: &(String, String), stitched: &Stitched, tests: &[ScanTest], kept: usize) {
+    forms_agree(&copy.0, stitched, tests, kept)
+        .unwrap_or_else(|disagreement| panic!("{}: {disagreement}", copy.1));
+}
+
+/// The parallel bench judges every launch-on-capture test as the serial
+/// one does, one test at a time, on the good design and on every second
+/// delayed copy, keeping one shift cycle; on the good design a count
+/// above `shift_cycles` shifts every test in full. The counter has one
+/// chain of two cells and the sieve two chains of two and one.
+#[test]
+fn icarus_judges_every_launch_on_capture_pattern_alike_in_both_forms() {
+    for (design, chains, patterns) in circuits() {
+        let stitched = stitch(&design, chains);
+        let (tests, _) = simulate(&design, &stitched, &patterns, false);
+        if !have_icarus() {
+            continue;
+        }
+        let copies = delayed_copies(&design, &stitched);
+        for copy in every_other(&copies) {
+            agree(copy, &stitched, &tests, 1);
+        }
+        agree(
+            &copies[0],
+            &stitched,
+            &tests,
+            stitched.chain_map().shift_cycles() + 1,
+        );
+        announce(&format!(
+            "icarus parallel-load bench: launch on capture, {}: {} tests judged alike by both \
+             forms on {} copies at 1 kept shift cycle",
+            design.module(),
+            tests.len(),
+            every_other(&copies).len()
+        ));
+    }
+}
+
+/// The parallel bench judges every launch-on-shift test as the serial one
+/// does: the tests with an X on the sieve, both fills, on every second
+/// delayed copy; the pushed-out bit at 0 and at 1 on `hold`; and every
+/// binary test of each circuit on the good design.
+#[test]
+fn icarus_judges_every_launch_on_shift_pattern_alike_in_both_forms() {
+    if !have_icarus() {
+        return;
+    }
+    let design = sieve();
+    let stitched = stitch(&design, 2);
+    let copies = delayed_copies(&design, &stitched);
+    let tests = [
+        shift_test("011010", "X0"),
+        shift_test("010101", ""),
+        shift_test("001111", "0X"),
+        shift_test("010110", "X1"),
+        shift_test("01X101", "00"),
+    ];
+    for fill in [false, true] {
+        let (scan_tests, _) = shift_simulate(&design, &stitched, &tests, fill);
+        for copy in every_other(&copies) {
+            agree(copy, &stitched, &scan_tests, 1);
+        }
+    }
+    announce(&format!(
+        "icarus parallel-load bench: launch on shift, X tests, both fills: {} tests judged \
+         alike by both forms on {} copies at 1 kept shift cycle",
+        tests.len(),
+        every_other(&copies).len()
+    ));
+
+    let design = shift::hold(("first", "second"));
+    let stitched = stitch(&design, 1);
+    let copies = delayed_copies(&design, &stitched);
+    for pushed in ["0", "1"] {
+        let (scan_tests, _) =
+            shift_simulate(&design, &stitched, &[shift_test("0001", pushed)], false);
+        assert_eq!(scan_tests[0].pushed_out, [pushed == "1"]);
+        for copy in every_other(&copies) {
+            agree(copy, &stitched, &scan_tests, 1);
+        }
+    }
+    announce(&format!(
+        "icarus parallel-load bench: launch on shift, hold: one test with each pushed-out bit \
+         judged alike by both forms on {} copies at 1 kept shift cycle",
+        every_other(&copies).len()
+    ));
+
+    for (design, chains, _) in circuits() {
+        let stitched = stitch(&design, chains);
+        let inputs = design.netlist().combinational_inputs().len();
+        let tests = every_binary(inputs, chains);
+        let (scan_tests, _) = shift_simulate(&design, &stitched, &tests, false);
+        let good = (stitched.verilog(), "the good design".to_owned());
+        agree(&good, &stitched, &scan_tests, 1);
+        announce(&format!(
+            "icarus parallel-load bench: launch on shift, {}: every one of {} binary tests \
+             judged alike by both forms on the good design at 1 kept shift cycle",
+            design.module(),
+            tests.len()
+        ));
+    }
+}
