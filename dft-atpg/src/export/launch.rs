@@ -4,7 +4,7 @@
 use std::fmt;
 
 use super::{Capture, Expect, Pattern};
-use crate::fault::{NetId, Netlist, ScanCellId};
+use crate::fault::{Driver, NetId, Netlist, ScanCellId};
 use crate::scan::{Design, Reset, Stitched};
 use crate::sim::{self, LaunchOnShiftBatchReport, Logic, TransitionBatchReport, Tri};
 
@@ -106,13 +106,13 @@ impl std::error::Error for LaunchError {}
 /// what both exporters read of it.
 struct Scanned<'a> {
     netlist: &'a Netlist,
-    /// The flip-flop of the design behind each position of each chain. The
-    /// stitcher numbers its cells in chain order, so they are matched by
-    /// name.
+    /// The flip-flop of the design behind each position of each chain.
     chains: Vec<Vec<ScanCellId>>,
     clock: NetId,
     /// The flip-flops of the design.
     cells: usize,
+    /// The values of a pattern that are primary inputs, which come first.
+    inputs: usize,
     /// The observation pins that are primary outputs, which come first.
     outputs: usize,
 }
@@ -143,12 +143,14 @@ impl<'a> Scanned<'a> {
         }
         let cells = design.flip_flops().len();
         let chains = stitch_chains(design, stitched);
+        let inputs = netlist.primary_inputs().len();
         let outputs = netlist.primary_outputs().len();
         Ok(Self {
             netlist,
             chains,
             clock,
             cells,
+            inputs,
             outputs,
         })
     }
@@ -190,30 +192,17 @@ impl<'a> Scanned<'a> {
         Ok(())
     }
 
-    /// Returns the position of the value of `net` in a pattern.
-    fn position(&self, net: NetId) -> usize {
-        self.netlist
-            .combinational_inputs()
-            .iter()
-            .position(|&input| input == net)
-            .expect("primary inputs and flip-flop outputs are combinational inputs")
-    }
-
-    /// Returns the bit to drive `net` with under `pattern`: a scanned
-    /// design has to be driven with 0 or 1, so an X becomes `fill`.
-    fn bit(&self, pattern: &sim::Pattern, net: NetId, fill: bool) -> bool {
-        filled(pattern.values()[self.position(net)], fill)
-    }
-
-    /// Returns the state `pattern` loads, one vector per chain.
+    /// Returns the state `pattern` loads, one vector per chain. The state
+    /// values of a pattern are those after its primary inputs, one per
+    /// flip-flop.
     fn load(&self, pattern: &sim::Pattern, fill: bool) -> Vec<Vec<bool>> {
-        let netlist = self.netlist;
+        let state = &pattern.values()[self.inputs..];
         self.chains
             .iter()
             .map(|chain| {
                 chain
                     .iter()
-                    .map(|&cell| self.bit(pattern, netlist.scan_cell(cell).q, fill))
+                    .map(|&cell| filled(state[cell.index()], fill))
                     .collect()
             })
             .collect()
@@ -222,11 +211,11 @@ impl<'a> Scanned<'a> {
     /// Returns the primary inputs of `pattern` other than the clock, which
     /// the bench drives itself.
     fn inputs(&self, pattern: &sim::Pattern, fill: bool) -> Vec<bool> {
-        self.netlist
-            .primary_inputs()
+        pattern.values()[..self.inputs]
             .iter()
-            .filter(|&&net| net != self.clock)
-            .map(|&net| self.bit(pattern, net, fill))
+            .zip(self.netlist.primary_inputs())
+            .filter(|&(_, &net)| net != self.clock)
+            .map(|(&value, _)| filled(value, fill))
             .collect()
     }
 
@@ -266,10 +255,12 @@ fn filled(value: Tri, fill: bool) -> bool {
 }
 
 /// Returns the flip-flop of `design` behind each position of each chain
-/// of `stitched`. The stitcher numbers its cells in chain order, so they
-/// are matched by name.
+/// of `stitched`, which [`Design::stitch`] made of it: the stitcher gives
+/// a scanned flip-flop the Q net of the flip-flop it replaces, and in the
+/// design before scan each Q is driven by its scan cell.
 fn stitch_chains(design: &Design, stitched: &Stitched) -> Vec<Vec<ScanCellId>> {
     let netlist = design.netlist();
+    let scanned = stitched.design().netlist();
     stitched
         .chain_map()
         .chains()
@@ -278,12 +269,9 @@ fn stitch_chains(design: &Design, stitched: &Stitched) -> Vec<Vec<ScanCellId>> {
             chain
                 .flip_flops()
                 .iter()
-                .map(|&scanned| {
-                    let name = stitched.design().flip_flop(scanned).name();
-                    netlist
-                        .scan_cells()
-                        .find(|&cell| design.flip_flop(cell).name() == name)
-                        .expect("stitching keeps every flip-flop")
+                .map(|&cell| match netlist.driver(scanned.scan_cell(cell).q) {
+                    Driver::PseudoPrimaryInput(cell) => cell,
+                    _ => unreachable!("a scanned Q is the Q of a flip-flop of the design"),
                 })
                 .collect()
         })
