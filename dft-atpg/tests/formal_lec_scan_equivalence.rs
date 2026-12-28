@@ -28,9 +28,15 @@
 //!   then `<name>_ff_1`, and so on, by the same rule on every side.
 //! - A synchronous reset is folded into the data ahead of the flip-flop, as
 //!   [`Reset::Synchronous`] defines it: `d & ~rst` for a reset to 0 and
-//!   `d | rst` for a reset to 1. The original design is given a net
-//!   `<name>_fd` for it, which is the net the stitcher makes, ahead of the
-//!   scan multiplexer.
+//!   `d | rst` for a reset to 1, on a net `<name>_fd`, or the first of
+//!   `<name>_fd_1`, ... that is free. Both the original and the stitched
+//!   design are written this way, so a control the stitcher leaves on a
+//!   flip-flop is part of what is compared. A falling-edge clock or an
+//!   asynchronous reset has no such form and fails the test.
+//! - The ports of the stitched design are checked before it is written: its
+//!   inputs are the original ones, `scan_in` and `scan_en`, and its outputs
+//!   the original ones. `scan_out` is not a port of the [`Design`]; it is
+//!   written from the chain map.
 //!
 //! # What is checked
 //!
@@ -39,9 +45,10 @@
 //! matched flip-flop. It is a one-step statement and unrolls no time.
 //!
 //! 1. **The function with scan disabled.** The original design against the
-//!    stitched one with `scan_en` and every bit of `scan_in` tied to 0
-//!    inside the netlist and `scan_out` left out, so both sides have the
-//!    ports of the original design.
+//!    stitched one with `scan_en` tied to 0 inside the netlist and
+//!    `scan_out` left out. Both sides have the ports of the original design
+//!    and `scan_in`, which the original does not read and which stays free,
+//!    so scan data cannot reach the function.
 //! 2. **The shift order.** The stitched design with `scan_en` tied to 1
 //!    against a reference built from the chain map alone: the flip-flop at
 //!    position `p` of chain `k` reads the output of the one at `p - 1`, the
@@ -64,8 +71,10 @@
 //!   netlists come from the [`Design`] API and not from that text.
 //! - The clock is compared only as the net each flip-flop reads; no timing
 //!   is modelled, and the sequential checker of `formal-lec` is not run.
-//! - A port that is both an input and an output is outside the reader; no
-//!   fixture has one.
+//! - Two fixtures of `src/scan/tests.rs` that stitch are left out, because
+//!   the reader cannot take them: `pass`, whose port `a` is both an input
+//!   and an output (`inout`), and the `named_toggle` whose flip-flop is
+//!   called `wire`, a reserved word that cannot name an instance.
 //!
 //! # When it runs
 //!
@@ -83,7 +92,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use dft_atpg::fault::{Driver, GateId, GateKind, NetId, ScanCellId};
-use dft_atpg::scan::{Clock, Design, DesignBuilder, Reset, Stitched, SCAN_EN, SCAN_IN, SCAN_OUT};
+use dft_atpg::scan::{
+    Clock, ClockEdge, Design, DesignBuilder, Reset, Stitched, SCAN_EN, SCAN_IN, SCAN_OUT,
+};
 
 #[allow(dead_code)]
 #[path = "common/oracle.rs"]
@@ -278,9 +289,24 @@ fn toggle(reset: bool) -> Design {
     build(builder)
 }
 
-/// Every fixture that stitches, with the number of chains it is stitched
-/// into. The `toggle` members of `src/scan/tests.rs` that fail the
-/// design-rule check have nothing to stitch and are not listed.
+/// `count` flip-flops without reset, each holding its own complement.
+///
+/// Provenance: original construction. `b{i}' = ~b{i}`; no primary output.
+fn bank(count: usize) -> Design {
+    let mut builder = DesignBuilder::new("bank");
+    let [clk] = inputs(&mut builder, ["clk"]);
+    for bit in 0..count {
+        let name = format!("b{bit:02}");
+        let (q, d) = (builder.net(&name), builder.net(&format!("n{bit:02}")));
+        builder.add_gate(GateKind::Not, d, &[q]);
+        builder.add_flip_flop(&name, d, q, Clock::rising(clk), Reset::None);
+    }
+    build(builder)
+}
+
+/// The fixtures that stitch and that the reader takes, with the number of
+/// chains each is stitched into; the module documentation names those left
+/// out. A design that fails the design-rule check has nothing to stitch.
 fn fixtures() -> Vec<(&'static str, Design, usize)> {
     vec![
         ("Johnson counter", johnson(), 2),
@@ -290,6 +316,7 @@ fn fixtures() -> Vec<(&'static str, Design, usize)> {
         ("uneven backwards", uneven_backwards(), 2),
         ("toggle", toggle(false), 1),
         ("toggle with a synchronous reset", toggle(true), 1),
+        ("bank", bank(9), 4),
     ]
 }
 
@@ -380,26 +407,74 @@ fn assigns(design: &Design) -> String {
     text
 }
 
-/// The flip-flops of `design` as `DFF` instances, each reading the net
-/// `data` names for its data input.
-fn flip_flops(
-    design: &Design,
-    names: &Instances,
-    mut data: impl FnMut(ScanCellId) -> String,
-) -> String {
+/// The flip-flops of `design` as `DFF` instances, preceded by the logic of
+/// their synchronous resets: the data is folded with the reset on a net
+/// `<name>_fd` of its own. Every control of a flip-flop is written, or the
+/// test fails for one a `DFF` cannot express.
+fn flip_flops(design: &Design, names: &Instances) -> String {
     let netlist = design.netlist();
-    let mut text = String::new();
+    let mut taken: HashSet<String> = netlist
+        .nets()
+        .map(|net| netlist.net_name(net).to_owned())
+        .collect();
+    taken.extend(names.values().cloned());
+    let mut folds = String::new();
+    let mut instances = String::new();
     for cell in netlist.scan_cells() {
         let flip_flop = design.flip_flop(cell);
-        text.push_str(&format!(
-            "  DFF {} (.D({}), .CK({}), .Q({}));\n",
+        assert_eq!(
+            flip_flop.clock().edge,
+            ClockEdge::Rising,
+            "{}: a `DFF` samples on the rising edge",
+            flip_flop.name()
+        );
+        let data = netlist.net_name(netlist.pin(netlist.scan_cell(cell).d).net);
+        let data = match flip_flop.reset() {
+            Reset::None => data.to_owned(),
+            Reset::Synchronous { net, value } => {
+                let reset = netlist.net_name(net);
+                let folded = fresh(&mut taken, &format!("{}_fd", flip_flop.name()));
+                let joined = if value {
+                    format!("{data} | {reset}")
+                } else {
+                    format!("{data} & ~{reset}")
+                };
+                folds.push_str(&format!("  wire {folded};\n"));
+                folds.push_str(&format!("  assign {folded} = {joined};\n"));
+                folded
+            }
+            Reset::Asynchronous { .. } => {
+                panic!("{}: a `DFF` has no asynchronous control", flip_flop.name())
+            }
+        };
+        instances.push_str(&format!(
+            "  DFF {} (.D({data}), .CK({}), .Q({}));\n",
             instance(names, flip_flop.name()),
-            data(cell),
             netlist.net_name(flip_flop.clock().net),
             netlist.net_name(netlist.scan_cell(cell).q)
         ));
     }
-    text
+    folds + &instances
+}
+
+/// The names of the primary inputs of `design`, in port order.
+fn input_names(design: &Design) -> Vec<&str> {
+    let netlist = design.netlist();
+    netlist
+        .primary_inputs()
+        .iter()
+        .map(|&net| netlist.net_name(net))
+        .collect()
+}
+
+/// The names of the primary outputs of `design`, in port order.
+fn output_names(design: &Design) -> Vec<&str> {
+    let netlist = design.netlist();
+    netlist
+        .primary_outputs()
+        .iter()
+        .map(|&pin| netlist.net_name(netlist.pin(pin).net))
+        .collect()
 }
 
 /// The port list of a module from `ports`, one per line.
@@ -417,59 +492,22 @@ fn module(name: &str, ports: &str, body: &str) -> String {
     format!("module {name} (\n{ports});\n{body}endmodule\n")
 }
 
-/// `design` before scan: its own ports, its gates, and every flip-flop as
-/// a `DFF` whose data input is the data with a synchronous reset folded
-/// in, on a net `<name>_fd` of its own.
-fn before_scan(design: &Design, names: &Instances) -> String {
+/// `design` before scan: its own ports, then the `scan_in` of `chains`
+/// chains, which nothing reads, its gates, and its flip-flops.
+fn before_scan(design: &Design, names: &Instances, chains: usize) -> String {
     let netlist = design.netlist();
-    let input_names: Vec<&str> = netlist
-        .primary_inputs()
-        .iter()
-        .map(|&net| netlist.net_name(net))
-        .collect();
-    let output_names: Vec<&str> = netlist
-        .primary_outputs()
-        .iter()
-        .map(|&pin| netlist.net_name(netlist.pin(pin).net))
-        .collect();
+    let input_names = input_names(design);
+    let output_names = output_names(design);
     let mut ports: Vec<String> = input_names
         .iter()
         .map(|name| format!("input wire {name}"))
         .collect();
+    ports.push(format!("input wire [{}:0] {SCAN_IN}", chains - 1));
     ports.extend(
         output_names
             .iter()
             .map(|name| format!("output wire {name}")),
     );
-    let mut taken: HashSet<String> = netlist
-        .nets()
-        .map(|net| netlist.net_name(net).to_owned())
-        .collect();
-    taken.extend(names.values().cloned());
-    let mut declarations = String::new();
-    let mut folds = String::new();
-    let instances = flip_flops(design, names, |cell| {
-        let flip_flop = design.flip_flop(cell);
-        let data = netlist.net_name(netlist.pin(netlist.scan_cell(cell).d).net);
-        match flip_flop.reset() {
-            Reset::None => data.to_owned(),
-            Reset::Synchronous { net, value } => {
-                let reset = netlist.net_name(net);
-                let folded = fresh(&mut taken, &format!("{}_fd", flip_flop.name()));
-                let joined = if value {
-                    format!("{data} | {reset}")
-                } else {
-                    format!("{data} & ~{reset}")
-                };
-                declarations.push_str(&format!("  wire {folded};\n"));
-                folds.push_str(&format!("  assign {folded} = {joined};\n"));
-                folded
-            }
-            Reset::Asynchronous { .. } => {
-                panic!("a design with an asynchronous control does not stitch")
-            }
-        }
-    });
     let mut wires = String::new();
     for net in netlist.nets() {
         let name = netlist.net_name(net);
@@ -478,19 +516,18 @@ fn before_scan(design: &Design, names: &Instances) -> String {
         }
         wires.push_str(&format!("  wire {name};\n"));
     }
-    let body = [declarations, wires, assigns(design), folds, instances].concat();
+    let body = [wires, assigns(design), flip_flops(design, names)].concat();
     module(design.module(), &port_list(&ports), &body)
 }
 
 /// The stitched design `logic`, which is the one `stitched` holds or a
 /// copy of it with gates rewired, with `scan_en` tied to `scan_en`.
-/// `original` names the ports.
+/// `original` names the ports, which `logic` is checked to have.
 ///
-/// With scan disabled, the ports are those of the original design: `scan_en`
-/// and every bit of `scan_in` are tied to 0 inside the netlist, and
-/// `scan_out` is not written. With scan enabled, the ports are the
-/// original inputs and the scan ports, and the original outputs stay
-/// internal wires.
+/// With scan disabled, the ports are those of the original design and
+/// `scan_in`: `scan_en` is tied to 0 inside the netlist and `scan_out` is
+/// not written. With scan enabled, the ports are the original inputs and
+/// the scan ports, and the original outputs stay internal wires.
 fn after_scan(
     original: &Design,
     names: &Instances,
@@ -498,25 +535,30 @@ fn after_scan(
     logic: &Design,
     scan_en: bool,
 ) -> String {
-    let (before, netlist) = (original.netlist(), logic.netlist());
+    let netlist = logic.netlist();
     let chains = stitched.chain_map().num_chains();
     let last = chains - 1;
-    let input_names: Vec<&str> = before
-        .primary_inputs()
-        .iter()
-        .map(|&net| before.net_name(net))
-        .collect();
-    let output_names: Vec<&str> = before
-        .primary_outputs()
-        .iter()
-        .map(|&pin| before.net_name(before.pin(pin).net))
-        .collect();
-    let mut ports: Vec<String> = input_names
+    let original_inputs = input_names(original);
+    let output_names = output_names(original);
+    let mut expected: Vec<String> = original_inputs.iter().map(|&n| n.to_owned()).collect();
+    expected.extend((0..chains).map(|index| format!("{SCAN_IN}[{index}]")));
+    expected.push(SCAN_EN.to_owned());
+    assert_eq!(
+        self::input_names(logic),
+        expected,
+        "the primary inputs of the stitched design"
+    );
+    assert_eq!(
+        self::output_names(logic),
+        output_names,
+        "the primary outputs of the stitched design"
+    );
+    let mut ports: Vec<String> = original_inputs
         .iter()
         .map(|name| format!("input wire {name}"))
         .collect();
+    ports.push(format!("input wire [{last}:0] {SCAN_IN}"));
     if scan_en {
-        ports.push(format!("input wire [{last}:0] {SCAN_IN}"));
         ports.push(format!("output wire [{last}:0] {SCAN_OUT}"));
     } else {
         ports.extend(
@@ -529,12 +571,9 @@ fn after_scan(
     let scan_in_prefix = format!("{SCAN_IN}[");
     let mut declarations = String::new();
     declarations.push_str(&format!("  wire {SCAN_EN};\n"));
-    if !scan_en {
-        declarations.push_str(&format!("  wire [{last}:0] {SCAN_IN};\n"));
-    }
     for net in netlist.nets() {
         let name = netlist.net_name(net);
-        if input_names.contains(&name)
+        if original_inputs.contains(&name)
             || is_output(net)
             || name == SCAN_EN
             || name.starts_with(&scan_in_prefix)
@@ -543,16 +582,10 @@ fn after_scan(
         }
         declarations.push_str(&format!("  wire {name};\n"));
     }
-    let mut ties = String::new();
-    ties.push_str(&format!(
+    let tie = format!(
         "  assign {SCAN_EN} = {};\n",
         if scan_en { "1'b1" } else { "1'b0" }
-    ));
-    if !scan_en {
-        for index in 0..chains {
-            ties.push_str(&format!("  assign {SCAN_IN}[{index}] = 1'b0;\n"));
-        }
-    }
+    );
     let cell_of = |name: &str| {
         netlist
             .scan_cells()
@@ -573,13 +606,9 @@ fn after_scan(
     }
     let body = [
         declarations,
-        ties,
+        tie,
         assigns(logic),
-        flip_flops(logic, names, |cell| {
-            netlist
-                .net_name(netlist.pin(netlist.scan_cell(cell).d).net)
-                .to_owned()
-        }),
+        flip_flops(logic, names),
         outputs,
     ]
     .concat();
@@ -918,7 +947,7 @@ fn formal_lec_proves_every_stitched_design_keeps_its_function_with_scan_disabled
         let stitched = stitch(&original, chains);
         let verdict = compare(
             &format!("{name}, {chains} chains, scan disabled"),
-            &before_scan(&original, &names),
+            &before_scan(&original, &names, chains),
             &after_scan(&original, &names, &stitched, stitched.design(), false),
         );
         assert_eq!(verdict, Verdict::Equivalent, "{name}");
@@ -957,7 +986,7 @@ fn formal_lec_rejects_a_scan_multiplexer_with_its_data_inputs_swapped() {
         let mutant = swapped_multiplexer(&stitched, first);
         let verdict = compare(
             &format!("{name}, the multiplexer of {flip_flop} with its data inputs swapped, scan disabled"),
-            &before_scan(&original, &names),
+            &before_scan(&original, &names, chains),
             &after_scan(&original, &names, &stitched, &mutant, false),
         );
         assert_eq!(verdict, Verdict::NonEquivalent, "{name}");
@@ -982,7 +1011,7 @@ fn formal_lec_sees_two_exchanged_chain_positions_only_while_shifting() {
         let mutant = exchanged_positions(&stitched, 0, 0, 1);
         let disabled = compare(
             &format!("{name}, positions 0 and 1 of the chain exchanged, scan disabled"),
-            &before_scan(&original, &names),
+            &before_scan(&original, &names, 1),
             &after_scan(&original, &names, &stitched, &mutant, false),
         );
         assert_eq!(
