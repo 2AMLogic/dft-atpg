@@ -15,7 +15,7 @@
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{Capture, Expect, Pattern, PatternError, Testbench};
+use super::{Capture, Expect, Load, Pattern, PatternError, Testbench};
 use crate::fault::{GateKind, NetId, ScanCellId};
 use crate::scan::{Clock, Design, DesignBuilder, Reset, Stitched, SCAN_EN, SCAN_IN, SCAN_OUT};
 use crate::test_support::{build, chain_names, evaluate_combinational, inputs, nets, stitch, Bits};
@@ -1166,6 +1166,79 @@ fn icarus_compares_a_dont_care_once_it_is_a_value() {
     }
 }
 
+/// Three patterns for a stitch of `delta` with `chains` chains: a seeded
+/// random state and capture inputs per pattern, with the responses
+/// [`Model`] predicts and some expected bits left as don't cares. The
+/// first primary output is always compared, so a wrong value can be put
+/// in its place.
+fn model_patterns(stitched: &Stitched, chains: usize) -> Vec<Pattern> {
+    let map = stitched.chain_map();
+    let inputs = capture_inputs(stitched);
+    let cells: Vec<ScanCellId> = stitched.design().netlist().scan_cells().collect();
+    let mut bits =
+        Bits(0x1234_5678_9abc_def0 ^ u64::try_from(chains).expect("a small chain count"));
+    let mut patterns = Vec::new();
+    for index in 0..3 {
+        let mut model = Model::new(stitched);
+        let driven: Vec<bool> = inputs.iter().map(|_| bits.next()).collect();
+        for (net, &bit) in inputs.iter().zip(&driven) {
+            model.set(*net, bit);
+        }
+        let state: Vec<bool> = cells.iter().map(|_| bits.next()).collect();
+        for &cell in &cells {
+            model.set(
+                stitched.design().netlist().scan_cell(cell).q,
+                state[cell.index()],
+            );
+        }
+        let (outputs, next) = model.respond();
+        let by_position = |values: &[bool]| -> Vec<Vec<bool>> {
+            map.chains()
+                .iter()
+                .map(|chain| {
+                    chain
+                        .flip_flops()
+                        .iter()
+                        .map(|&cell| values[cell.index()])
+                        .collect()
+                })
+                .collect()
+        };
+        let response: Vec<Vec<Expect>> = by_position(&next)
+            .iter()
+            .map(|vector| {
+                vector
+                    .iter()
+                    .map(|&bit| expected(bits.next(), bit))
+                    .collect()
+            })
+            .collect();
+        let outputs: Vec<Expect> = outputs
+            .iter()
+            .enumerate()
+            .map(|(position, &bit)| expected(position != 0 && bits.next(), bit))
+            .collect();
+        patterns.push(Pattern {
+            name: format!("random{index}"),
+            capture: Capture::Single,
+            load: by_position(&state),
+            pushed_out: Vec::new(),
+            inputs: driven,
+            outputs,
+            response,
+        });
+    }
+    patterns
+}
+
+/// The comparisons of `verilog` on `scan_out`, in order.
+fn scan_out_comparisons(verilog: &str) -> Vec<&str> {
+    comparisons(verilog)
+        .into_iter()
+        .filter(|line| line.starts_with("if (tb_scan_out"))
+        .collect()
+}
+
 #[test]
 fn icarus_agrees_with_a_model_that_never_shifts_on_every_chain_count() {
     if !have_icarus() {
@@ -1173,64 +1246,7 @@ fn icarus_agrees_with_a_model_that_never_shifts_on_every_chain_count() {
     }
     for chains in 1..=5 {
         let stitched = stitch(&delta(), chains);
-        let map = stitched.chain_map();
-        let inputs = capture_inputs(&stitched);
-        let cells: Vec<ScanCellId> = stitched.design().netlist().scan_cells().collect();
-        let mut bits =
-            Bits(0x1234_5678_9abc_def0 ^ u64::try_from(chains).expect("a small chain count"));
-        let mut patterns = Vec::new();
-        for index in 0..3 {
-            let mut model = Model::new(&stitched);
-            let driven: Vec<bool> = inputs.iter().map(|_| bits.next()).collect();
-            for (net, &bit) in inputs.iter().zip(&driven) {
-                model.set(*net, bit);
-            }
-            let state: Vec<bool> = cells.iter().map(|_| bits.next()).collect();
-            for &cell in &cells {
-                model.set(
-                    stitched.design().netlist().scan_cell(cell).q,
-                    state[cell.index()],
-                );
-            }
-            let (outputs, next) = model.respond();
-            let by_position = |values: &[bool]| -> Vec<Vec<bool>> {
-                map.chains()
-                    .iter()
-                    .map(|chain| {
-                        chain
-                            .flip_flops()
-                            .iter()
-                            .map(|&cell| values[cell.index()])
-                            .collect()
-                    })
-                    .collect()
-            };
-            let response: Vec<Vec<Expect>> = by_position(&next)
-                .iter()
-                .map(|vector| {
-                    vector
-                        .iter()
-                        .map(|&bit| expected(bits.next(), bit))
-                        .collect()
-                })
-                .collect();
-            // The first primary output is always compared, so a wrong value
-            // can be put in its place below.
-            let outputs: Vec<Expect> = outputs
-                .iter()
-                .enumerate()
-                .map(|(position, &bit)| expected(position != 0 && bits.next(), bit))
-                .collect();
-            patterns.push(Pattern {
-                name: format!("random{index}"),
-                capture: Capture::Single,
-                load: by_position(&state),
-                pushed_out: Vec::new(),
-                inputs: driven,
-                outputs,
-                response,
-            });
-        }
+        let patterns = model_patterns(&stitched, chains);
         let compared: usize = patterns
             .iter()
             .map(|pattern| {
@@ -1319,4 +1335,484 @@ fn a_load_is_as_wide_as_the_chains_beyond_a_host_word() {
         output.contains(&format!("pass: 1 pattern, {chains} comparisons\n")),
         "{output}"
     );
+}
+
+// --- Parallel load ----------------------------------------------------------
+
+/// Two flip-flops whose names differ from their Q nets: `alpha` drives
+/// `state_a` and `beta` drives `state_b`, and each holds its own
+/// complement.
+///
+/// Provenance: original construction. `state_a' = ~state_a` and
+/// `state_b' = ~state_b`.
+fn renamed() -> Design {
+    let mut builder = DesignBuilder::new("renamed");
+    let [clk] = inputs(&mut builder, ["clk"]);
+    let [state_a, state_b, not_a, not_b] =
+        nets(&mut builder, ["state_a", "state_b", "not_a", "not_b"]);
+    builder.add_gate(GateKind::Not, not_a, &[state_a]);
+    builder.add_gate(GateKind::Not, not_b, &[state_b]);
+    builder.add_flip_flop("alpha", not_a, state_a, Clock::rising(clk), Reset::None);
+    builder.add_flip_flop("beta", not_b, state_b, Clock::rising(clk), Reset::None);
+    build(builder)
+}
+
+/// A pattern for `renamed` that loads `1 0` and expects the complement.
+///
+/// Provenance: original construction, derived by hand from the equations
+/// of `renamed`: after the capture `state_a' = ~1 = 0` and `state_b' =
+/// ~0 = 1`.
+fn complement() -> Pattern {
+    Pattern {
+        name: "complement".to_owned(),
+        capture: Capture::Single,
+        load: vec![vec![true, false]],
+        pushed_out: Vec::new(),
+        inputs: vec![],
+        outputs: vec![],
+        response: vec![vec![Zero, One]],
+    }
+}
+
+/// A bench that replays `patterns` on `stitched` in parallel, keeping
+/// `kept` shift cycles.
+fn parallel(stitched: &Stitched, patterns: Vec<Pattern>, kept: usize) -> Testbench<'_> {
+    Testbench::with_load(stitched, patterns, Load::Parallel { kept_shifts: kept })
+        .expect("a valid pattern set was rejected")
+}
+
+/// The part of a bench from its first pattern to the summary: under a
+/// parallel load, what follows the chain check.
+fn patterns_of(verilog: &str) -> &str {
+    let start = verilog.find("    // Pattern 0").expect("a first pattern");
+    let end = verilog.rfind("    $display(\"pass: ").expect("a summary");
+    &verilog[start..end]
+}
+
+#[test]
+fn a_parallel_bench_checks_the_chains_and_keeps_the_last_shift_cycles() {
+    let stitched = stitch(&delta(), 2);
+    let verilog = parallel(&stitched, delta_patterns(), 2).verilog();
+    assert!(
+        verilog.starts_with(
+            "// Self-checking parallel-load scan replay bench for `delta`, written by dft-atpg.\n"
+        ),
+        "{verilog}"
+    );
+    assert!(
+        verilog.contains(concat!(
+            "// The bench sets and reads the scan cells through `tb_dut.<net>`, so the design\n",
+            "// must be the Verilog dft-atpg writes for it, where a scan cell is a `reg`\n",
+            "// named after its Q net. A chain check shifts every chain in full first;\n",
+            "// each pattern then keeps the last 2 of 3 shift cycles of its load\n",
+            "// and of its unload, and sets or reads the other cells directly.\n"
+        )),
+        "{verilog}"
+    );
+
+    // The chain check shifts 0 1 0 up chain 0 and 0 1 up chain 1: edge e
+    // carries position 2 - e of chain 0 and position 1 - e of chain 1,
+    // for three edges. Three cycles then show the state while the
+    // complement shifts in, an edge after each, and two more cycles show
+    // the complement.
+    let check = &verilog[verilog.find("    // Chain check: ").unwrap()
+        ..verilog.find(patterns_of(&verilog)).unwrap()];
+    assert_eq!(
+        scan_in_drives(check),
+        ["2'b00", "2'b11", "2'b00", "2'b01", "2'b00", "2'b11", "2'b00"],
+        "{check}"
+    );
+    assert_eq!(
+        check.matches("    // Chain check load edge ").count(),
+        3,
+        "{check}"
+    );
+    assert_eq!(
+        check.matches("    // Chain check cycle ").count(),
+        6,
+        "{check}"
+    );
+    assert_eq!(
+        scan_out_comparisons(check),
+        [
+            "if (tb_scan_out[0] !== 1'b0) begin",
+            "if (tb_scan_out[1] !== 1'b1) begin",
+            "if (tb_scan_out[0] !== 1'b1) begin",
+            "if (tb_scan_out[1] !== 1'b0) begin",
+            "if (tb_scan_out[0] !== 1'b0) begin",
+            "if (tb_scan_out[0] !== 1'b1) begin",
+            "if (tb_scan_out[1] !== 1'b0) begin",
+            "if (tb_scan_out[0] !== 1'b0) begin",
+            "if (tb_scan_out[1] !== 1'b1) begin",
+            "if (tb_scan_out[0] !== 1'b1) begin",
+        ],
+        "{check}"
+    );
+    assert!(
+        check.contains(
+            "      $display(\"mismatch: chain check: scan_out[0] at chain check cycle 1 (c1) expected 1'b1, got %b\", tb_scan_out[0]);\n"
+        ),
+        "{check}"
+    );
+    // Three load edges, three in the first unload and two in the second.
+    assert_eq!(check.matches("    tb_pulse;\n").count(), 8, "{check}");
+
+    // Pattern 0 loads c0 c1 r0 = 0 1 1 and r1 r2 = 0 1. Two shift cycles
+    // move the bit of position p to p + 2, so the cells first take the
+    // bits of positions 2 and 3, then edges 1 and 2 shift in those of
+    // positions 1 and 0. The direct reads take position 0 of chain 0
+    // alone, as chain 1 has two cells; the kept cycles show positions 2
+    // and 1 of chain 0 and 1 and 0 of chain 1.
+    let patterns = patterns_of(&verilog);
+    assert!(
+        patterns.contains(concat!(
+            "    // Keep the last 2 of 3 shift cycles: set c0 c1 r0 = 1 0 0, r1 r2 = 0 0 directly first.\n",
+            "    tb_dut.c0 = 1'b1; tb_dut.c1 = 1'b0; tb_dut.r0 = 1'b0;\n",
+            "    tb_dut.r1 = 1'b0; tb_dut.r2 = 1'b0;\n",
+            "    // Load edge 1 of 3: chain 0 takes position 1; chain 1 takes position 1.\n",
+            "    tb_scan_in = 2'b11;\n",
+        )),
+        "{patterns}"
+    );
+    assert!(
+        patterns.contains("    // Pattern 1 (reset): load c0 c1 r0 = 1 1 0, r1 r2 = 1 0.\n"),
+        "{patterns}"
+    );
+    assert!(
+        patterns.contains(
+            "    // Keep the last 2 of 3 shift cycles: set c0 c1 r0 = 0 0 0, r1 r2 = 0 0 directly first.\n"
+        ),
+        "{patterns}"
+    );
+    assert_eq!(
+        scan_in_drives(patterns),
+        ["2'b11", "2'b00", "2'b00", "2'b01", "2'b11", "2'b00", "2'b00", "2'b01", "2'b00"],
+        "{patterns}"
+    );
+    assert_eq!(
+        patterns.matches("    // Load edge ").count(),
+        6,
+        "{patterns}"
+    );
+    assert_eq!(
+        patterns.matches("    // Unload cycle ").count(),
+        6,
+        "{patterns}"
+    );
+    assert!(
+        patterns.contains("    // Unload cycle 1 of 2.\n"),
+        "{patterns}"
+    );
+    assert_eq!(
+        patterns
+            .lines()
+            .filter(|line| line.starts_with("    if (tb_dut."))
+            .collect::<Vec<_>>(),
+        [
+            "    if (tb_dut.c0 !== 1'b1) begin",
+            "    if (tb_dut.c0 !== 1'b0) begin",
+            "    if (tb_dut.c0 !== 1'b0) begin",
+        ],
+        "{patterns}"
+    );
+    assert!(
+        patterns.contains(concat!(
+            "    // Read the positions the kept unload cycles do not reach directly.\n",
+            "    if (tb_dut.c0 !== 1'b1) begin\n",
+            "      $display(\"mismatch: pattern 0 (count): scan cell `c0' after the capture expected 1'b1, got %b\", tb_dut.c0);\n",
+            "      $stop;\n",
+            "    end\n",
+            "    tb_scan_en = 1'b1;\n",
+        )),
+        "{patterns}"
+    );
+
+    // The kept cycles are the first two of the serial unload, with the
+    // same comparisons: those before cycle 2 of each pattern.
+    let serial = bench(&stitched, delta_patterns()).verilog();
+    let mut later = false;
+    let kept: Vec<&str> = serial
+        .lines()
+        .filter(|line| {
+            let line = line.trim();
+            if line.starts_with("// Pattern ") {
+                later = false;
+            } else if line.starts_with("// Unload cycle 2 ") {
+                later = true;
+            }
+            !later && line.starts_with("if (tb_scan_out")
+        })
+        .map(str::trim)
+        .collect();
+    assert_eq!(scan_out_comparisons(patterns), kept, "{patterns}");
+    // Ten comparisons in the check and the twenty of the patterns.
+    assert_eq!(comparisons(&verilog).len(), 30, "{verilog}");
+    assert!(
+        verilog.contains("    $display(\"pass: chain check and 3 patterns, 30 comparisons\");\n"),
+        "{verilog}"
+    );
+
+    if !have_icarus() {
+        return;
+    }
+    let (code, output) = replay(&stitched.verilog(), &verilog);
+    assert_eq!(code, Some(0), "{output}");
+    assert!(
+        output.contains(
+            "chain check: pass\npattern 0 (count): pass\npattern 1 (reset): pass\npattern 2 (toggle): pass\npass: chain check and 3 patterns, 30 comparisons\n"
+        ),
+        "{output}"
+    );
+}
+
+#[test]
+fn a_kept_count_of_m_or_more_shifts_every_pattern_in_full() {
+    let stitched = stitch(&delta(), 2);
+    assert_eq!(stitched.chain_map().shift_cycles(), 3);
+    let serial = bench(&stitched, delta_patterns()).verilog();
+    for kept in [3, 5] {
+        let bench = parallel(&stitched, delta_patterns(), kept);
+        assert_eq!(bench.load(), Load::Parallel { kept_shifts: kept });
+        let verilog = bench.verilog();
+        // The header alone names the instance.
+        assert_eq!(
+            verilog
+                .lines()
+                .filter(|line| line.contains("tb_dut."))
+                .count(),
+            1,
+            "{verilog}"
+        );
+        // Seven drives in the check, then the thirteen of the serial bench.
+        assert_eq!(scan_in_drives(&verilog).len(), 20, "{verilog}");
+        assert_eq!(patterns_of(&verilog), patterns_of(&serial), "{verilog}");
+    }
+    assert_eq!(
+        parallel(&stitched, delta_patterns(), 3).verilog(),
+        parallel(&stitched, delta_patterns(), 5).verilog()
+    );
+    if !have_icarus() {
+        return;
+    }
+    let (code, output) = replay(
+        &stitched.verilog(),
+        &parallel(&stitched, delta_patterns(), 5).verilog(),
+    );
+    assert_eq!(code, Some(0), "{output}");
+}
+
+#[test]
+fn a_kept_count_of_zero_is_refused() {
+    let stitched = stitch(&delta(), 2);
+    let none = Load::Parallel { kept_shifts: 0 };
+    let error = Testbench::with_load(&stitched, delta_patterns(), none).expect_err("accepted");
+    assert_eq!(error, PatternError::NoKeptShifts);
+    assert_eq!(
+        error.to_string(),
+        "the parallel load keeps no shift cycle: every pattern keeps at least one, and M or more shifts it in full"
+    );
+    // The patterns are checked first.
+    let mut wrong = delta_patterns();
+    wrong[0].load.pop();
+    assert_eq!(
+        Testbench::with_load(&stitched, wrong, none).expect_err("accepted"),
+        PatternError::ChainCount {
+            pattern: 0,
+            name: "count".to_owned(),
+            field: "load",
+            expected: 2,
+            found: 1,
+        }
+    );
+    assert_eq!(
+        Testbench::with_load(&stitched, Vec::new(), none).expect_err("accepted"),
+        PatternError::NoPatterns
+    );
+    assert_eq!(bench(&stitched, delta_patterns()).load(), Load::Serial);
+    assert_eq!(
+        Testbench::with_load(&stitched, delta_patterns(), Load::Serial),
+        Testbench::new(&stitched, delta_patterns())
+    );
+}
+
+#[test]
+fn a_parallel_launch_on_shift_sets_frame_1_and_keeps_the_launch_edge() {
+    let stitched = stitch(&delta(), 2);
+    let verilog = parallel(&stitched, vec![skew()], 1).verilog();
+    let patterns = patterns_of(&verilog);
+    // One kept ordinary edge carries position 1, and then the launch
+    // carries position 0. The set leaves each cell the bit of the
+    // position two ahead: for chain 0 (c0 c1 r0) the loaded bit of
+    // position 2 in c0, the pushed-out bit 1 in c1, and 0 in r0, which
+    // the kept edge shifts out; chain 1 (r1 r2) takes its pushed-out bit
+    // 0 at the kept edge, so both its cells are set to 0. After the kept
+    // edge chain 0 holds frame 1, c0 c1 r0 = 1 1 1.
+    assert!(
+        patterns.contains(concat!(
+            "    // Keep the last 1 of 3 shift cycles: set c0 c1 r0 = 1 1 0, r1 r2 = 0 0 directly first.\n",
+            "    tb_dut.c0 = 1'b1; tb_dut.c1 = 1'b1; tb_dut.r0 = 1'b0;\n",
+            "    tb_dut.r1 = 1'b0; tb_dut.r2 = 1'b0;\n",
+            "    // Load edge 2 of 4: chain 0 takes position 1; chain 1 takes position 1.\n",
+            "    tb_scan_in = 2'b11;\n",
+            "    tb_pulse;\n",
+            "    // Load edge 3 of 4, the launch edge: chain 0 takes position 0; chain 1 takes position 0.\n",
+            "    tb_scan_in = 2'b00;\n",
+            "    #5;\n",
+            "    tb_clk = 1'b1;\n",
+            "    #2;\n",
+            "    tb_clk = 1'b0;\n",
+        )),
+        "{patterns}"
+    );
+    // Every position but the last of each chain is read directly.
+    assert_eq!(
+        patterns
+            .lines()
+            .filter(|line| line.starts_with("    if (tb_dut."))
+            .collect::<Vec<_>>(),
+        [
+            "    if (tb_dut.c1 !== 1'b1) begin",
+            "    if (tb_dut.c0 !== 1'b1) begin",
+            "    if (tb_dut.r1 !== 1'b1) begin",
+        ],
+        "{patterns}"
+    );
+    assert_eq!(
+        patterns.matches("    // Unload cycle ").count(),
+        1,
+        "{patterns}"
+    );
+    // The capture is the serial one; the direct reads follow it.
+    let serial = bench(&stitched, vec![skew()]).verilog();
+    let capture = |text: &str| {
+        let at = text.find("    // Capture with scan disabled").unwrap();
+        let end =
+            at + text[at..].find("    tb_clk = 1'b0;\n").unwrap() + "    tb_clk = 1'b0;\n".len();
+        text[at..end].to_owned()
+    };
+    assert!(patterns.contains(&capture(&serial)), "{patterns}");
+    if !have_icarus() {
+        return;
+    }
+    let (code, output) = replay(&stitched.verilog(), &verilog);
+    assert_eq!(code, Some(0), "{output}");
+    assert!(output.contains("pattern 0 (skew): pass\n"), "{output}");
+}
+
+#[test]
+fn a_parallel_bench_names_cells_by_their_q_nets() {
+    let stitched = stitch(&renamed(), 1);
+    // The chain is alpha then beta, by name, driving state_a and state_b.
+    assert_eq!(chain_names(&stitched), [vec!["alpha", "beta"]]);
+    let verilog = parallel(&stitched, vec![complement()], 1).verilog();
+    let patterns = patterns_of(&verilog);
+    assert!(
+        patterns.contains(concat!(
+            "    // Keep the last 1 of 2 shift cycles: set alpha beta = 0 0 directly first.\n",
+            "    tb_dut.state_a = 1'b0; tb_dut.state_b = 1'b0;\n",
+            "    // Load edge 1 of 2: chain 0 takes position 0.\n",
+            "    tb_scan_in = 1'b1;\n",
+        )),
+        "{patterns}"
+    );
+    assert!(
+        patterns.contains(concat!(
+            "    if (tb_dut.state_a !== 1'b0) begin\n",
+            "      $display(\"mismatch: pattern 0 (complement): scan cell `alpha' after the capture expected 1'b0, got %b\", tb_dut.state_a);\n",
+        )),
+        "{patterns}"
+    );
+    if !have_icarus() {
+        return;
+    }
+    let (code, output) = replay(&stitched.verilog(), &verilog);
+    assert_eq!(code, Some(0), "{output}");
+}
+
+#[test]
+fn icarus_passes_a_parallel_bench_on_the_correct_responses_and_fails_on_a_wrong_bit() {
+    if !have_icarus() {
+        return;
+    }
+    for chains in 1..=5 {
+        let stitched = stitch(&delta(), chains);
+        let patterns = model_patterns(&stitched, chains);
+        for kept in 1..=3 {
+            let verilog = parallel(&stitched, patterns.clone(), kept).verilog();
+            let (code, output) = replay(&stitched.verilog(), &verilog);
+            assert_eq!(code, Some(0), "{chains} chains, {kept} kept: {output}");
+            assert!(
+                output.contains(&format!(
+                    "pass: chain check and 3 patterns, {}",
+                    comparisons(&verilog).len()
+                )),
+                "{chains} chains, {kept} kept: {output}"
+            );
+            // The first compared response bit of pattern 1, flipped.
+            let (chain, position) = patterns[1]
+                .response
+                .iter()
+                .enumerate()
+                .find_map(|(chain, vector)| {
+                    vector
+                        .iter()
+                        .position(|bit| bit.known().is_some())
+                        .map(|position| (chain, position))
+                })
+                .expect("a compared response bit");
+            let mut wrong = patterns.clone();
+            wrong[1] = with_response_flipped(&wrong[1], chain, position);
+            let (code, output) = replay(
+                &stitched.verilog(),
+                &parallel(&stitched, wrong, kept).verilog(),
+            );
+            assert_eq!(code, Some(1), "{chains} chains, {kept} kept: {output}");
+            assert!(
+                output.contains("mismatch: pattern 1 (random1): "),
+                "{chains} chains, {kept} kept: {output}"
+            );
+        }
+    }
+
+    // Position 0 of chain 0 is read directly and position 2 on scan_out.
+    let stitched = stitch(&delta(), 2);
+    let cases = [
+        (0, "scan cell `c0' after the capture expected 1'b0, got 1"),
+        (2, "scan_out[0] at unload cycle 0 (r0) expected 1'b1, got 0"),
+    ];
+    for (position, mismatch) in cases {
+        let mut patterns = delta_patterns();
+        patterns[0] = with_response_flipped(&patterns[0], 0, position);
+        let (code, output) = replay(
+            &stitched.verilog(),
+            &parallel(&stitched, patterns, 2).verilog(),
+        );
+        assert_eq!(code, Some(1), "{output}");
+        assert!(
+            output.contains(&format!("mismatch: pattern 0 (count): {mismatch}\n")),
+            "{output}"
+        );
+    }
+
+    // One chain check and the full shift: lane, awkward and wide keep
+    // their one shift cycle.
+    let cases: [(&str, Stitched, Vec<Pattern>); 3] = [
+        ("lane", stitch(&lane(), 1), vec![fill()]),
+        ("awkward", stitch(&awkward(), 1), vec![poke()]),
+        (
+            "wide",
+            stitch(&wide(), usize::BITS as usize + 1),
+            vec![last_chain_only()],
+        ),
+    ];
+    for (name, stitched, patterns) in cases {
+        let verilog = parallel(&stitched, patterns, 1).verilog();
+        let (code, output) = replay(&stitched.verilog(), &verilog);
+        assert_eq!(code, Some(0), "{name}: {output}");
+        assert!(output.contains("chain check: pass\n"), "{name}: {output}");
+    }
+    // `awkward` takes the names a bench gives itself, so its instance is
+    // `tb1_dut_1`; with one cell per chain nothing is set directly.
+    let verilog = parallel(&stitch(&awkward(), 1), vec![poke()], 1).verilog();
+    assert!(verilog.contains("    tb1_scan_in = 1'b0;\n"), "{verilog}");
 }

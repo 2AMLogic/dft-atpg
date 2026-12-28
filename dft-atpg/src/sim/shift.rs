@@ -84,8 +84,8 @@ use std::fmt;
 
 use super::transition::Worklist;
 use super::{
-    check_patterns, FaultSimulator, LaunchScheme, Logic, Pattern, SimulationError,
-    TransitionDetection, TransitionFaultLanes, Tri,
+    FaultSimulator, LaunchScheme, Logic, Pattern, SimulationError, TransitionDetection,
+    TransitionFaultLanes, Tri,
 };
 use crate::fault::{Netlist, TransitionFault};
 use crate::scan::{Design, Reset, Stitched};
@@ -333,6 +333,25 @@ impl<'a> LaunchOnShiftSimulator<'a> {
         self.worklist.seen.contains(&fault)
     }
 
+    /// Returns the lanes of the batch simulated last at which each
+    /// observation pin definitely detects `fault`, as
+    /// [`TransitionSimulator::detection_points`](super::TransitionSimulator::detection_points)
+    /// does, with frame 1 made by shifting: a cell whose frame-1 bit is an
+    /// unknown pushed-out bit launches nothing.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `fault` names a site outside the netlist.
+    pub fn detection_points(&mut self, fault: TransitionFault) -> Vec<u64> {
+        self.worklist.detection_points(fault)
+    }
+
+    /// Checks `tests` against the netlist and the chain map before
+    /// anything is simulated, as [`simulate`](Self::simulate) does.
+    pub(crate) fn check(&self, tests: &[ShiftPattern]) -> Result<(), SimulationError> {
+        check_tests(self.netlist(), self.chains, tests)
+    }
+
     /// Simulates `tests` in batches of 64, two frames each, and returns one
     /// report per batch.
     ///
@@ -350,19 +369,8 @@ impl<'a> LaunchOnShiftSimulator<'a> {
         &mut self,
         tests: &[ShiftPattern],
     ) -> Result<Vec<LaunchOnShiftBatchReport>, SimulationError> {
+        check_tests(self.netlist(), self.chains, tests)?;
         let loaded: Vec<Pattern> = tests.iter().map(|test| test.pattern.clone()).collect();
-        check_patterns(self.netlist(), &loaded)?;
-        if let Some((pattern, test)) = tests
-            .iter()
-            .enumerate()
-            .find(|(_, test)| !test.pushed_out.is_empty() && test.pushed_out.len() != self.chains)
-        {
-            return Err(SimulationError::PushedOutLength {
-                pattern,
-                expected: self.chains,
-                found: test.pushed_out.len(),
-            });
-        }
         Ok(tests
             .chunks(64)
             .zip(loaded.chunks(64))
@@ -412,6 +420,41 @@ impl<'a> LaunchOnShiftSimulator<'a> {
             detections: batch.detections,
         }
     }
+}
+
+/// Checks that every test has one value per combinational input of
+/// `netlist` and, when it gives pushed-out bits, one per chain, before
+/// anything is simulated.
+pub(crate) fn check_tests(
+    netlist: &Netlist,
+    chains: usize,
+    tests: &[ShiftPattern],
+) -> Result<(), SimulationError> {
+    let expected = netlist.combinational_inputs().len();
+    if let Some((pattern, found)) = tests
+        .iter()
+        .enumerate()
+        .map(|(pattern, test)| (pattern, test.pattern.values().len()))
+        .find(|(_, found)| *found != expected)
+    {
+        return Err(SimulationError::PatternLength {
+            pattern,
+            expected,
+            found,
+        });
+    }
+    if let Some((pattern, test)) = tests
+        .iter()
+        .enumerate()
+        .find(|(_, test)| !test.pushed_out.is_empty() && test.pushed_out.len() != chains)
+    {
+        return Err(SimulationError::PushedOutLength {
+            pattern,
+            expected: chains,
+            found: test.pushed_out.len(),
+        });
+    }
+    Ok(())
 }
 
 /// Returns where the frame-1 value of every flip-flop of `design` comes

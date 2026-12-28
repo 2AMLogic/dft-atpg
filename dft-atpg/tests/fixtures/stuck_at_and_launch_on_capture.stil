@@ -1,0 +1,340 @@
+STIL 1.0;
+// Shift j unloads the response of pattern j - 1 while it loads pattern j.
+Header {
+  Title "Scan patterns";
+  Source "dft-atpg";
+}
+Signals {
+  "clk" In;
+  "p" In;
+  "q" In;
+  "io" InOut;
+  "y" Out;
+  "z" Out;
+  "scan_in[0]" In;
+  "scan_in[1]" In;
+  "scan_out[0]" Out;
+  "scan_out[1]" Out;
+  scan_en In;
+}
+SignalGroups {
+  dft_pi = '"p" + "q"';
+  dft_io = '"io"';
+  dft_po = '"y" + "z"';
+  dft_si = '"scan_in[0]" + "scan_in[1]"';
+  dft_so = '"scan_out[0]" + "scan_out[1]"';
+  dft_obs = '"y" + "io" + "z"';
+}
+ScanStructures "dft_scan" {
+  ScanChain "chain_0" {
+    ScanLength 3;
+    ScanIn "scan_in[0]";
+    ScanOut "scan_out[0]";
+    ScanMasterClock "clk";
+  }
+  ScanChain "chain_1" {
+    ScanLength 2;
+    ScanIn "scan_in[1]";
+    ScanOut "scan_out[1]";
+    ScanMasterClock "clk";
+  }
+}
+Timing "dft_timing" {
+  WaveformTable "dft_shift" {
+    Period '10ns';
+    Waveforms {
+      "clk" {
+        0 { '0ns' D; }
+        P { '0ns' D; '5ns' U; '7ns' D; }
+      }
+      scan_en {
+        0 { '0ns' D; }
+        1 { '0ns' U; }
+      }
+      dft_si {
+        0 { '0ns' D; }
+        1 { '0ns' U; }
+      }
+      dft_so {
+        L { '1ns' l; '4ns' X; }
+        H { '1ns' h; '4ns' X; }
+        X { '0ns' X; }
+      }
+      dft_pi {
+        0 { '0ns' D; }
+        1 { '0ns' U; }
+      }
+      dft_io {
+        0 { '0ns' D; }
+        1 { '0ns' U; }
+        L { '1ns' l; '4ns' X; }
+        H { '1ns' h; '4ns' X; }
+        X { '0ns' X; }
+      }
+      dft_po {
+        L { '1ns' l; '4ns' X; }
+        H { '1ns' h; '4ns' X; }
+        X { '0ns' X; }
+      }
+    }
+  }
+  WaveformTable "dft_at_speed" {
+    Period '4ns';
+    Waveforms {
+      "clk" {
+        0 { '0ns' D; }
+        P { '0ns' U; '1ns' D; }
+      }
+      scan_en {
+        0 { '0ns' D; }
+        1 { '0ns' U; }
+      }
+      dft_si {
+        0 { '0ns' D; }
+        1 { '0ns' U; }
+      }
+      dft_so {
+        L { '2ns' l; '3ns' X; }
+        H { '2ns' h; '3ns' X; }
+        X { '0ns' X; }
+      }
+      dft_pi {
+        0 { '0ns' D; }
+        1 { '0ns' U; }
+      }
+      dft_io {
+        0 { '0ns' D; }
+        1 { '0ns' U; }
+        L { '2ns' l; '3ns' X; }
+        H { '2ns' h; '3ns' X; }
+        X { '0ns' X; }
+      }
+      dft_po {
+        L { '2ns' l; '3ns' X; }
+        H { '2ns' h; '3ns' X; }
+        X { '0ns' X; }
+      }
+    }
+  }
+}
+PatternBurst "dft_burst" {
+  ScanStructures "dft_scan";
+  PatList {
+    "idle count";
+    "launch on capture 1";
+    "count again";
+    "launch on capture 2";
+  }
+}
+PatternExec {
+  Timing "dft_timing";
+  PatternBurst "dft_burst";
+}
+Procedures {
+  "load_unload" {
+    W "dft_shift";
+    V {
+      "clk" = P;
+      scan_en = 1;
+      dft_si = ##;
+      dft_so = ##;
+      dft_pi = ##;
+      dft_io = #;
+      dft_po = XX;
+    }
+  }
+  "capture" {
+    W "dft_shift";
+    V {
+      scan_en = 0;
+      dft_si = 00;
+      dft_so = XX;
+      dft_pi = ##;
+      "clk" = P;
+      dft_obs = ###;
+    }
+    V {
+      "clk" = 0;
+      dft_obs = XXX;
+    }
+  }
+  "launch_capture" {
+    W "dft_shift";
+    V {
+      scan_en = 0;
+      dft_si = 00;
+      dft_so = XX;
+      dft_pi = ##;
+      "clk" = 0;
+      dft_obs = XXX;
+    }
+    W "dft_at_speed";
+    V {
+      "clk" = P;
+      dft_obs = ###;
+    }
+    V {
+      "clk" = P;
+      dft_obs = XXX;
+    }
+  }
+}
+Pattern "idle count" {
+  W "dft_shift";
+  V {
+    "clk" = 0;
+    scan_en = 1;
+    dft_pi = 01;
+    dft_io = 1;
+    dft_si = 00;
+    dft_so = XX;
+    dft_po = XX;
+  }
+  // Shift 0: the load of "idle count".
+  Call "load_unload" {
+    dft_si = 00;
+    dft_so = XX;
+    dft_pi = 01;
+    dft_io = 1;
+  }
+  Call "load_unload" {
+    dft_si = 11;
+    dft_so = XX;
+    dft_pi = 01;
+    dft_io = 1;
+  }
+  Call "load_unload" {
+    dft_si = 10;
+    dft_so = XX;
+    dft_pi = 01;
+    dft_io = 1;
+  }
+  Call "capture" {
+    dft_pi = 01;
+    dft_obs = XHH;
+  }
+}
+Pattern "launch on capture 1" {
+  W "dft_shift";
+  V {
+    "clk" = 0;
+    scan_en = 1;
+    dft_pi = 10;
+    dft_io = 0;
+    dft_si = 00;
+    dft_so = XX;
+    dft_po = XX;
+  }
+  // Shift 1: the response of "idle count" and the load of "launch on capture 1".
+  Call "load_unload" {
+    dft_si = 00;
+    dft_so = LL;
+    dft_pi = 10;
+    dft_io = 0;
+  }
+  Call "load_unload" {
+    dft_si = 01;
+    dft_so = HL;
+    dft_pi = 10;
+    dft_io = 0;
+  }
+  Call "load_unload" {
+    dft_si = 11;
+    dft_so = XX;
+    dft_pi = 10;
+    dft_io = 0;
+  }
+  Call "launch_capture" {
+    dft_pi = 10;
+    dft_obs = LXH;
+  }
+}
+Pattern "count again" {
+  W "dft_shift";
+  V {
+    "clk" = 0;
+    scan_en = 1;
+    dft_pi = 11;
+    dft_io = 0;
+    dft_si = 00;
+    dft_so = XX;
+    dft_po = XX;
+  }
+  // Shift 2: the response of "launch on capture 1" and the load of "count again".
+  Call "load_unload" {
+    dft_si = 10;
+    dft_so = LX;
+    dft_pi = 11;
+    dft_io = 0;
+  }
+  Call "load_unload" {
+    dft_si = 10;
+    dft_so = LH;
+    dft_pi = 11;
+    dft_io = 0;
+  }
+  Call "load_unload" {
+    dft_si = 01;
+    dft_so = LX;
+    dft_pi = 11;
+    dft_io = 0;
+  }
+  Call "capture" {
+    dft_pi = 11;
+    dft_obs = LLX;
+  }
+}
+Pattern "launch on capture 2" {
+  W "dft_shift";
+  V {
+    "clk" = 0;
+    scan_en = 1;
+    dft_pi = 00;
+    dft_io = 1;
+    dft_si = 00;
+    dft_so = XX;
+    dft_po = XX;
+  }
+  // Shift 3: the response of "count again" and the load of "launch on capture 2".
+  Call "load_unload" {
+    dft_si = 10;
+    dft_so = XL;
+    dft_pi = 00;
+    dft_io = 1;
+  }
+  Call "load_unload" {
+    dft_si = 00;
+    dft_so = LL;
+    dft_pi = 00;
+    dft_io = 1;
+  }
+  Call "load_unload" {
+    dft_si = 00;
+    dft_so = HX;
+    dft_pi = 00;
+    dft_io = 1;
+  }
+  Call "launch_capture" {
+    dft_pi = 00;
+    dft_obs = XHH;
+  }
+  // Shift 4: the response of "launch on capture 2".
+  Call "load_unload" {
+    dft_si = 00;
+    dft_so = HX;
+    dft_pi = 00;
+    dft_io = 1;
+  }
+  Call "load_unload" {
+    dft_si = 00;
+    dft_so = LL;
+    dft_pi = 00;
+    dft_io = 1;
+  }
+  Call "load_unload" {
+    dft_si = 00;
+    dft_so = LX;
+    dft_pi = 00;
+    dft_io = 1;
+  }
+}

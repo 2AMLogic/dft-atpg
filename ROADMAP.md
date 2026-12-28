@@ -55,11 +55,18 @@ fault equivalence class is simulated against the failures a tester saw and
 ranked. #113 exports launch-on-shift tests as self-checking Verilog
 benches from a batch of `LaunchOnShiftSimulator`
 ([`dft-atpg/src/export/launch.rs`](dft-atpg/src/export/launch.rs)),
-replayed against Icarus Verilog. #114 groups the transition faults into
-equivalence classes
+replayed against Icarus Verilog. #118 writes those tests as IEEE 1450 STIL
+([`dft-atpg/src/export/stil.rs`](dft-atpg/src/export/stil.rs)), the launch
+and capture edges 4 time units apart as in the bench. #114 groups the
+transition faults into equivalence classes
 ([`dft-atpg/src/fault/transition.rs`](dft-atpg/src/fault/transition.rs)),
 and the launch-on-capture flow targets one representative per class while
-reporting coverage over every fault. Slack weighting has no issue yet.
+reporting coverage over every fault. #119 adds transition fault diagnosis
+from the failing responses of an at-speed test
+([`dft-atpg/src/diagnosis/transition.rs`](dft-atpg/src/diagnosis/transition.rs)):
+every transition fault class is simulated over the two frames of each
+test, launch on capture or on shift, against the failures a tester saw and
+ranked. Slack weighting has no issue yet.
 
 ## Now
 
@@ -109,15 +116,14 @@ Then milestone 2 (#2), stuck-at ATPG:
   - Milestone 4, started by #53 (transition faults and launch-on-capture
     two-frame fault simulation), #67 (launch-on-capture test generation),
     #72 (launch-on-shift simulation), #106 (launch-on-shift test
-    generation), #113 (launch-on-shift testbench export) and #114
-    (transition fault collapsing): optional `chronos` slack-weighted
-    small-delay prioritisation, and launch on shift in the STIL writer,
-    which refuses it.
+    generation), #113 (launch-on-shift testbench export), #114
+    (transition fault collapsing) and #118 (launch on shift in the STIL
+    writer): optional `chronos` slack-weighted small-delay prioritisation.
   - Milestone 5's IEEE 1450 STIL export, parallel-load scan testbenches, the
     `iapyx` oracle run, and the rest of the fault dictionary / backtrace
-    diagnosis: #69 ranks stuck-at classes from a failure log, and a stored
-    dictionary, bridging, open and transition fault diagnosis have no issue
-    yet.
+    diagnosis: #69 ranks stuck-at classes from a failure log, #119 ranks
+    transition classes from the failures of an at-speed test, and a stored
+    dictionary, bridging and open fault diagnosis have no issue yet.
 
 ## Blocked and waiting
 

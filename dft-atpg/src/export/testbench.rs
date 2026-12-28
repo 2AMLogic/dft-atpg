@@ -52,6 +52,21 @@ pub enum Capture {
     LaunchOnShift,
 }
 
+/// How a [`Testbench`] loads every [`Pattern`] into the chains and reads
+/// its response back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Load {
+    /// Every pattern is shifted in and out in full: `M` load edges and
+    /// `M` unload cycles, for `M` the `shift_cycles` of the chain map.
+    Serial,
+    /// The scan cells are set directly before the last `kept_shifts` shift
+    /// cycles of the load and the ones the last `kept_shifts` unload
+    /// cycles do not reach are read directly after the capture. The bench
+    /// checks every chain in full before the first pattern. A count of
+    /// `M` or more shifts every pattern in full; 0 is refused.
+    Parallel { kept_shifts: usize },
+}
+
 /// One scan test: a state to load, the primary inputs to capture with and
 /// the responses expected of the design. The lengths are those of the
 /// [input contract](super#the-pattern-input-contract).
@@ -161,6 +176,8 @@ pub enum PatternError {
         /// Its name.
         name: String,
     },
+    /// A [`Load::Parallel`] bench was asked to keep no shift cycle.
+    NoKeptShifts,
 }
 
 impl fmt::Display for PatternError {
@@ -246,6 +263,9 @@ impl fmt::Display for PatternError {
                 f,
                 "pattern {pattern} ({name}): every expected response is a don't care, so the bench would compare nothing"
             ),
+            PatternError::NoKeptShifts => f.write_str(
+                "the parallel load keeps no shift cycle: every pattern keeps at least one, and M or more shifts it in full"
+            ),
         }
     }
 }
@@ -253,19 +273,22 @@ impl fmt::Display for PatternError {
 impl std::error::Error for PatternError {}
 
 /// A self-checking testbench for a stitched design, with the patterns it
-/// replays. Created by [`Testbench::new`], which checks every pattern
-/// against the design, so the bench exists only for a list that fits it.
+/// replays. Created by [`Testbench::new`] or [`Testbench::with_load`],
+/// which check every pattern against the design, so the bench exists only
+/// for a list that fits it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Testbench<'a> {
     stitched: &'a Stitched,
     patterns: Vec<Pattern>,
     module: String,
     prefix: String,
+    load: Load,
 }
 
 impl<'a> Testbench<'a> {
     /// Checks that every pattern of `patterns` fits `stitched` and returns
-    /// the bench that replays them in the order given.
+    /// the bench that replays them in the order given, shifting each one
+    /// in and out in full ([`Load::Serial`]).
     ///
     /// # Errors
     ///
@@ -276,6 +299,23 @@ impl<'a> Testbench<'a> {
     /// [`PatternError::PushedOutCount`], [`PatternError::InputCount`],
     /// [`PatternError::OutputCount`] and [`PatternError::NothingExpected`].
     pub fn new(stitched: &'a Stitched, patterns: Vec<Pattern>) -> Result<Self, PatternError> {
+        Self::with_load(stitched, patterns, Load::Serial)
+    }
+
+    /// Checks that every pattern of `patterns` fits `stitched` and returns
+    /// the bench that replays them in the order given, with `load` as the
+    /// form of every pattern.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`new`](Self::new) returns, then
+    /// [`PatternError::NoKeptShifts`] for a [`Load::Parallel`] that keeps
+    /// no shift cycle.
+    pub fn with_load(
+        stitched: &'a Stitched,
+        patterns: Vec<Pattern>,
+        load: Load,
+    ) -> Result<Self, PatternError> {
         if patterns.is_empty() {
             return Err(PatternError::NoPatterns);
         }
@@ -310,11 +350,15 @@ impl<'a> Testbench<'a> {
                 });
             }
         }
+        if load == (Load::Parallel { kept_shifts: 0 }) {
+            return Err(PatternError::NoKeptShifts);
+        }
         Ok(Self {
             stitched,
             patterns,
             module: module_name(stitched),
             prefix: prefix(stitched),
+            load,
         })
     }
 
@@ -329,9 +373,21 @@ impl<'a> Testbench<'a> {
         &self.patterns
     }
 
+    /// Returns how the bench loads every pattern and reads its response
+    /// back: what it was given, so the count of a [`Load::Parallel`] above
+    /// the `shift_cycles` of the chain map is returned as it was given.
+    pub fn load(&self) -> Load {
+        self.load
+    }
+
     /// Returns the bench as IEEE 1364 Verilog: one module that instantiates
     /// the stitched design by the name of its module, so the design is the
-    /// only other file to compile with it.
+    /// only other file to compile with it. Under [`Load::Parallel`] the
+    /// bench sets and reads the scan cells of its instance of the design
+    /// by name, so the design must be the Verilog of [`Stitched::verilog`],
+    /// where a scan cell is a `reg` named after its Q net.
+    ///
+    /// [`Stitched::verilog`]: crate::scan::Stitched::verilog
     pub fn verilog(&self) -> String {
         let stitched = self.stitched;
         let netlist = stitched.design().netlist();
@@ -355,7 +411,7 @@ impl<'a> Testbench<'a> {
         line(
             &mut out,
             format_args!(
-                "// Self-checking scan replay bench for `{design}`, written by dft-atpg.\n\
+                "// Self-checking {}scan replay bench for `{design}`, written by dft-atpg.\n\
                  //\n\
                  // Compile with the design and replay:\n\
                  //   iverilog -o replay design.v {}.v\n\
@@ -363,11 +419,31 @@ impl<'a> Testbench<'a> {
                  // With `vvp -N` the replay exits 1 where the bench stops on a mismatch and\n\
                  // 0 where it finishes. Delays count simulator time units: the design\n\
                  // declares no timescale, so neither does the bench. Patterns are numbered\n\
-                 // from 0 in the order they were given.\n\
-                 module {};\n",
-                self.module, self.module
+                 // from 0 in the order they were given.\n",
+                if self.load == Load::Serial {
+                    ""
+                } else {
+                    "parallel-load "
+                },
+                self.module
             ),
         );
+        if let Load::Parallel { kept_shifts } = self.load {
+            let shifts = stitched.chain_map().shift_cycles();
+            line(
+                &mut out,
+                format_args!(
+                    "// The bench sets and reads the scan cells through `{}.<net>`, so the design\n\
+                     // must be the Verilog dft-atpg writes for it, where a scan cell is a `reg`\n\
+                     // named after its Q net. A chain check shifts every chain in full first;\n\
+                     // each pattern then keeps the last {} of {shifts} shift cycles of its load\n\
+                     // and of its unload, and sets or reads the other cells directly.\n",
+                    self.internal("dut"),
+                    kept_shifts.min(shifts)
+                ),
+            );
+        }
+        line(&mut out, format_args!("module {};\n", self.module));
         for &net in inputs {
             if is_output(net) {
                 line(&mut out, format_args!("  wire {};\n", wire(net)));
@@ -449,6 +525,16 @@ impl<'a> Testbench<'a> {
                     .count()
             })
             .sum();
+        let chain_check = (self.load != Load::Serial).then(|| {
+            self.write_chain_check(&mut out, &pulse);
+            // Two cycles per cell: the state shifted in and its complement.
+            2 * stitched
+                .chain_map()
+                .chains()
+                .iter()
+                .map(|chain| chain.length())
+                .sum::<usize>()
+        });
         for (index, pattern) in self.patterns.iter().enumerate() {
             self.write_pattern(&mut out, index, pattern, &pulse);
         }
@@ -457,15 +543,21 @@ impl<'a> Testbench<'a> {
         } else {
             "patterns"
         };
+        let comparisons = comparisons + chain_check.unwrap_or(0);
         let measure = if comparisons == 1 {
             "comparison"
         } else {
             "comparisons"
         };
+        let before = if chain_check.is_some() {
+            "chain check and "
+        } else {
+            ""
+        };
         line(
             &mut out,
             format_args!(
-                "    $display(\"pass: {} {noun}, {comparisons} {measure}\");\n    $finish;\n  end\nendmodule\n",
+                "    $display(\"pass: {before}{} {noun}, {comparisons} {measure}\");\n    $finish;\n  end\nendmodule\n",
                 self.patterns.len()
             ),
         );
@@ -476,42 +568,17 @@ impl<'a> Testbench<'a> {
     /// `index`. `pulse` is the task that clocks the design.
     fn write_pattern(&self, out: &mut String, index: usize, pattern: &Pattern, pulse: &str) {
         let stitched = self.stitched;
-        let map = stitched.chain_map();
-        let shifts = map.shift_cycles();
-        let chains = map.num_chains();
-        let flip_flop = |cell: ScanCellId| stitched.design().flip_flop(cell).name();
+        let shifts = stitched.chain_map().shift_cycles();
+        let chains = stitched.chain_map().num_chains();
+        let (scan_in, scan_en) = (self.port_net(SCAN_IN), self.port_net(SCAN_EN));
         let who = format!("pattern {index} ({})", quoted(&pattern.name));
-        let (scan_in, scan_out, scan_en) = (
-            self.port_net(SCAN_IN),
-            self.port_net(SCAN_OUT),
-            self.port_net(SCAN_EN),
-        );
 
-        let load = map
-            .chains()
-            .iter()
-            .enumerate()
-            .map(|(chain_index, chain)| {
-                let flip_flops = chain
-                    .flip_flops()
-                    .iter()
-                    .map(|&cell| flip_flop(cell))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let bits = pattern.load[chain_index]
-                    .iter()
-                    .map(|bit| u8::from(*bit).to_string())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                format!("{flip_flops} = {bits}")
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
         line(
             out,
             format_args!(
-                "    // Pattern {index} ({}): load {load}.\n",
-                on_one_line(&pattern.name)
+                "    // Pattern {index} ({}): load {}.\n",
+                on_one_line(&pattern.name),
+                described(stitched, &pattern.load)
             ),
         );
 
@@ -529,12 +596,49 @@ impl<'a> Testbench<'a> {
             );
         }
         line(out, format_args!("    {scan_en} = 1'b1;\n"));
+        // Under a parallel load the first `shifts - kept` load edges give
+        // way to a direct set, and so do the unload cycles after the first
+        // `kept`: a count of `shifts` or more shifts in full.
+        let kept = match self.load {
+            Load::Serial => shifts,
+            Load::Parallel { kept_shifts } => {
+                let kept = kept_shifts.min(shifts);
+                self.write_direct_set(out, pattern, kept);
+                kept
+            }
+        };
+        self.write_load(out, pattern, pulse, shifts - kept);
+        self.write_capture(out, pattern, pulse, &who);
+        self.write_direct_reads(out, pattern, &who, kept);
+        line(
+            out,
+            format_args!(
+                "    {scan_en} = 1'b1;\n    {scan_in} = {chains}'b{};\n",
+                "0".repeat(chains)
+            ),
+        );
+        for cycle in 0..kept {
+            self.write_unload_cycle(out, pattern, &who, cycle, kept);
+            if cycle + 1 < kept {
+                line(out, format_args!("    {pulse};\n"));
+            }
+        }
+        line(out, format_args!("    $display(\"{who}: pass\");\n\n"));
+    }
+
+    /// Appends the load edges of `pattern`, from edge `first`.
+    fn write_load(&self, out: &mut String, pattern: &Pattern, pulse: &str, first: usize) {
+        let stitched = self.stitched;
+        let map = stitched.chain_map();
+        let shifts = map.shift_cycles();
+        let chains = map.num_chains();
+        let scan_in = self.port_net(SCAN_IN);
         // The load of a launch-on-shift test has one edge more than the
         // chain map has shift cycles: its last edge is the launch, and the
         // one before the last leaves the chains in their frame-1 state.
         let on_shift = pattern.capture == Capture::LaunchOnShift;
         let edges = shifts + usize::from(on_shift);
-        for edge in 0..edges {
+        for edge in first..edges {
             let launch = on_shift && edge + 1 == edges;
             let position = shifts - edge - usize::from(!on_shift);
             let mut takes = Vec::new();
@@ -590,7 +694,14 @@ impl<'a> Testbench<'a> {
                 line(out, format_args!("    {pulse};\n"));
             }
         }
+    }
 
+    /// Appends the capture of `pattern`: the fall of `scan_en`, the
+    /// comparisons of the primary outputs and the capture edge.
+    fn write_capture(&self, out: &mut String, pattern: &Pattern, pulse: &str, who: &str) {
+        let stitched = self.stitched;
+        let scan_en = self.port_net(SCAN_EN);
+        let clocked = self.source(stitched, clock(stitched));
         match pattern.capture {
             Capture::Single => {
                 line(
@@ -602,7 +713,6 @@ impl<'a> Testbench<'a> {
                 }
             }
             Capture::LaunchOnCapture => {
-                let clocked = self.source(stitched, clock(stitched));
                 line(
                     out,
                     format_args!(
@@ -624,7 +734,7 @@ impl<'a> Testbench<'a> {
             let port = stitched.design().netlist().net_name(*net);
             self.write_check(
                 out,
-                &who,
+                who,
                 &format!("primary output `{port}'"),
                 &self.port_net(port),
                 expected,
@@ -634,7 +744,6 @@ impl<'a> Testbench<'a> {
             Capture::Single => line(out, format_args!("    {pulse};\n")),
             Capture::LaunchOnCapture | Capture::LaunchOnShift => {
                 // At speed: this edge is 4 time units after the launch.
-                let clocked = self.source(stitched, clock(stitched));
                 line(
                     out,
                     format_args!(
@@ -643,39 +752,269 @@ impl<'a> Testbench<'a> {
                 );
             }
         }
+    }
 
+    /// Appends the direct set of a parallel load that keeps `kept` shift
+    /// cycles: the state of [`direct_set`], one line of assignments per
+    /// chain.
+    fn write_direct_set(&self, out: &mut String, pattern: &Pattern, kept: usize) {
+        let stitched = self.stitched;
+        let shifts = stitched.chain_map().shift_cycles();
+        if kept == shifts {
+            return;
+        }
+        let netlist = stitched.design().netlist();
+        let dut = self.internal("dut");
+        let set = direct_set(stitched, pattern, kept);
         line(
             out,
             format_args!(
-                "    {scan_en} = 1'b1;\n    {scan_in} = {chains}'b{};\n",
-                "0".repeat(chains)
+                "    // Keep the last {kept} of {shifts} shift cycles: set {} directly first.\n",
+                described(stitched, &set)
             ),
         );
-        for cycle in 0..shifts {
+        for (chain, bits) in stitched.chain_map().chains().iter().zip(&set) {
+            let assignments = chain
+                .flip_flops()
+                .iter()
+                .zip(bits)
+                .map(|(&cell, &bit)| {
+                    format!(
+                        "{dut}.{} = 1'b{};",
+                        netlist.net_name(netlist.scan_cell(cell).q),
+                        u8::from(bit)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            line(out, format_args!("    {assignments}\n"));
+        }
+    }
+
+    /// Appends the direct reads of a parallel load that keeps `kept` shift
+    /// cycles: the response of the positions the kept unload cycles do not
+    /// reach, each read from the cell that holds it after the capture.
+    fn write_direct_reads(&self, out: &mut String, pattern: &Pattern, who: &str, kept: usize) {
+        let stitched = self.stitched;
+        let netlist = stitched.design().netlist();
+        let dut = self.internal("dut");
+        if stitched
+            .chain_map()
+            .chains()
+            .iter()
+            .any(|chain| chain.length() > kept)
+        {
             line(
                 out,
-                format_args!("    // Unload cycle {cycle} of {shifts}.\n"),
+                format_args!(
+                    "    // Read the positions the kept unload cycles do not reach directly.\n"
+                ),
             );
-            for (chain_index, chain) in map.chains().iter().enumerate() {
-                // Cycle t shows position L - 1 - t of a chain of length L.
-                if let Some(position) = chain.length().checked_sub(cycle + 1) {
-                    self.write_check(
-                        out,
-                        &who,
-                        &format!(
-                            "{SCAN_OUT}[{chain_index}] at unload cycle {cycle} ({})",
-                            flip_flop(chain.flip_flops()[position])
-                        ),
-                        &format!("{scan_out}[{chain_index}]"),
-                        pattern.response[chain_index][position],
-                    );
-                }
+        }
+        for (chain_index, chain) in stitched.chain_map().chains().iter().enumerate() {
+            // Cycle t shows position L - 1 - t, so the kept cycles show
+            // positions L - 1 down to L - kept and leave the ones below.
+            for position in (0..chain.length().saturating_sub(kept)).rev() {
+                let cell = chain.flip_flops()[position];
+                self.write_check(
+                    out,
+                    who,
+                    &format!(
+                        "scan cell `{}' after the capture",
+                        stitched.design().flip_flop(cell).name()
+                    ),
+                    &format!("{dut}.{}", netlist.net_name(netlist.scan_cell(cell).q)),
+                    pattern.response[chain_index][position],
+                );
             }
-            if cycle + 1 < shifts {
+        }
+    }
+
+    /// Appends the unload cycle `cycle` of the `cycles` the bench compares.
+    fn write_unload_cycle(
+        &self,
+        out: &mut String,
+        pattern: &Pattern,
+        who: &str,
+        cycle: usize,
+        cycles: usize,
+    ) {
+        let stitched = self.stitched;
+        let scan_out = self.port_net(SCAN_OUT);
+        line(
+            out,
+            format_args!("    // Unload cycle {cycle} of {cycles}.\n"),
+        );
+        for (chain_index, chain) in stitched.chain_map().chains().iter().enumerate() {
+            // Cycle t shows position L - 1 - t of a chain of length L.
+            if let Some(position) = chain.length().checked_sub(cycle + 1) {
+                self.write_check(
+                    out,
+                    who,
+                    &format!(
+                        "{SCAN_OUT}[{chain_index}] at unload cycle {cycle} ({})",
+                        stitched
+                            .design()
+                            .flip_flop(chain.flip_flops()[position])
+                            .name()
+                    ),
+                    &format!("{scan_out}[{chain_index}]"),
+                    pattern.response[chain_index][position],
+                );
+            }
+        }
+    }
+
+    /// Appends the chain check a parallel-load bench replays before its
+    /// first pattern: every chain is shifted in full with
+    /// [`chain_check_state`], whatever the patterns hold, shifted out
+    /// while its complement shifts in, and that is shifted out in turn.
+    /// A link of a chain stuck at 0 or at 1, from `scan_in` to
+    /// `scan_out`, changes one of the two states on its way, so the check
+    /// stops the bench before any pattern is loaded.
+    fn write_chain_check(&self, out: &mut String, pulse: &str) {
+        let map = self.stitched.chain_map();
+        let cycles = map.shift_cycles();
+        let chains = map.num_chains();
+        let (scan_in, scan_en) = (self.port_net(SCAN_IN), self.port_net(SCAN_EN));
+        let who = "chain check";
+        // The bits on `scan_in` at an edge that carries position
+        // `cycles - edge - 1`: the state, or its complement.
+        let literal = |complement: bool, edge: usize| {
+            let bits: String = map
+                .chains()
+                .iter()
+                .rev()
+                .map(|chain| {
+                    let position = cycles - edge - 1;
+                    if position < chain.length() && chain_check_state(position) != complement {
+                        '1'
+                    } else {
+                        '0'
+                    }
+                })
+                .collect();
+            format!("{chains}'b{bits}")
+        };
+        out.push_str(concat!(
+            "    // Chain check: 0 1 0 1 ... shifts up every chain and out again while\n",
+            "    // 1 0 1 0 ... shifts in, then that shifts out. Whatever the patterns\n",
+            "    // hold, a link stuck at 0 or at 1 changes one of the two and stops the\n",
+            "    // bench here.\n"
+        ));
+        line(out, format_args!("    {scan_en} = 1'b1;\n"));
+        for edge in 0..cycles {
+            let takes: Vec<String> = map
+                .chains()
+                .iter()
+                .enumerate()
+                .map(
+                    |(chain_index, chain)| match (cycles - edge - 1).cmp(&chain.length()) {
+                        Ordering::Less => {
+                            format!("chain {chain_index} takes position {}", cycles - edge - 1)
+                        }
+                        _ => format!("padding on chain {chain_index}"),
+                    },
+                )
+                .collect();
+            line(
+                out,
+                format_args!(
+                    "    // Chain check load edge {edge} of {cycles}: {}.\n    {scan_in} = {};\n    {pulse};\n",
+                    takes.join("; "),
+                    literal(false, edge)
+                ),
+            );
+        }
+        for cycle in 0..cycles {
+            line(
+                out,
+                format_args!(
+                    "    // Chain check cycle {cycle} of {total}: {shows}; the complement shifts in.\n",
+                    total = 2 * cycles,
+                    shows = self.chain_check_shows(cycle)
+                ),
+            );
+            self.write_chain_check_cycle(out, who, cycle, cycle, false);
+            line(
+                out,
+                format_args!("    {scan_in} = {};\n    {pulse};\n", literal(true, cycle)),
+            );
+        }
+        line(
+            out,
+            format_args!("    {scan_in} = {chains}'b{};\n", "0".repeat(chains)),
+        );
+        for cycle in 0..cycles {
+            line(
+                out,
+                format_args!(
+                    "    // Chain check cycle {at} of {total}: {shows}.\n",
+                    at = cycles + cycle,
+                    total = 2 * cycles,
+                    shows = self.chain_check_shows(cycle)
+                ),
+            );
+            self.write_chain_check_cycle(out, who, cycles + cycle, cycle, true);
+            if cycle + 1 < cycles {
                 line(out, format_args!("    {pulse};\n"));
             }
         }
         line(out, format_args!("    $display(\"{who}: pass\");\n\n"));
+    }
+
+    /// Returns what chain check cycle `cycle` of a chain check shows on
+    /// `scan_out`, cycle by cycle over the chains.
+    fn chain_check_shows(&self, cycle: usize) -> String {
+        self.stitched
+            .chain_map()
+            .chains()
+            .iter()
+            .enumerate()
+            .map(
+                |(chain_index, chain)| match chain.length().checked_sub(cycle + 1) {
+                    Some(position) => format!("chain {chain_index} shows position {position}"),
+                    None => format!("nothing on chain {chain_index}"),
+                },
+            )
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    /// Appends the comparisons of the chain check cycle `cycle` of one
+    /// half, numbered `at` over both: the state, or its complement under
+    /// `complement`, at the position the cycle shows.
+    fn write_chain_check_cycle(
+        &self,
+        out: &mut String,
+        who: &str,
+        at: usize,
+        cycle: usize,
+        complement: bool,
+    ) {
+        let stitched = self.stitched;
+        let scan_out = self.port_net(SCAN_OUT);
+        for (chain_index, chain) in stitched.chain_map().chains().iter().enumerate() {
+            if let Some(position) = chain.length().checked_sub(cycle + 1) {
+                self.write_check(
+                    out,
+                    who,
+                    &format!(
+                        "{SCAN_OUT}[{chain_index}] at chain check cycle {at} ({})",
+                        stitched
+                            .design()
+                            .flip_flop(chain.flip_flops()[position])
+                            .name()
+                    ),
+                    &format!("{scan_out}[{chain_index}]"),
+                    if chain_check_state(position) != complement {
+                        Expect::One
+                    } else {
+                        Expect::Zero
+                    },
+                );
+            }
+        }
     }
 
     /// Appends the comparison of `expression` with `expected`, the response
@@ -746,6 +1085,71 @@ impl<'a> Testbench<'a> {
             .iter()
             .any(|port| self.port_net(port) == name)
     }
+}
+
+/// Returns the state a parallel load that keeps `kept` shift cycles sets
+/// the chains to before its load edges: what the load of the serial bench
+/// leaves in a chain before its edge `shifts - kept`, with 0 where that
+/// bench still holds what it held before the load. The kept edges move
+/// the bit of position `p` to `p + kept`, and under launch on shift the
+/// launch edge, always a real edge, moves it once more; a cell therefore
+/// takes the bit the serial load shifts in for the position that far
+/// ahead: its loaded bit, the pushed-out bit of the chain where that
+/// position is the one the chain does not have, and 0 beyond.
+fn direct_set(stitched: &Stitched, pattern: &Pattern, kept: usize) -> Vec<Vec<bool>> {
+    let on_shift = usize::from(pattern.capture == Capture::LaunchOnShift);
+    stitched
+        .chain_map()
+        .chains()
+        .iter()
+        .enumerate()
+        .map(|(chain_index, chain)| {
+            (0..chain.length())
+                .map(|position| {
+                    let ahead = position + kept + on_shift;
+                    match ahead.cmp(&chain.length()) {
+                        Ordering::Less => pattern.load[chain_index][ahead],
+                        Ordering::Equal if on_shift == 1 => pattern.pushed_out[chain_index],
+                        _ => false,
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The state the chain check of a parallel-load bench shifts up every
+/// chain: position `p` holds 1 where `p` is odd. Every chain of two or
+/// more cells holds both values, and the last cell of every chain differs
+/// between the state and its complement.
+const fn chain_check_state(position: usize) -> bool {
+    position % 2 == 1
+}
+
+/// Returns `names = bits` for every chain, in the order of the chain map
+/// and separated by commas: `f = 1`, or `c0 c1 r0 = 0 1 1, r1 r2 = 0 1`.
+fn described(stitched: &Stitched, bits: &[Vec<bool>]) -> String {
+    stitched
+        .chain_map()
+        .chains()
+        .iter()
+        .zip(bits)
+        .map(|(chain, bits)| {
+            let flip_flops = chain
+                .flip_flops()
+                .iter()
+                .map(|&cell| stitched.design().flip_flop(cell).name())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let bits = bits
+                .iter()
+                .map(|bit| u8::from(*bit).to_string())
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("{flip_flops} = {bits}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Returns every bit expected of `pattern`, in the order the bench
