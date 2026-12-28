@@ -15,12 +15,17 @@ mkdir -p "$(dirname "$cache")"
 exec 9>"$cache.lock"
 flock -x 9
 source="$cache/formal-lec"
-if [[ ! -x "$source/target/release/formal-lec" ]]; then
+# Name the host target, so that a configured build target cannot move the
+# executable away from the directory checked and printed here.
+host="$(rustc -vV | sed -n 's/^host: //p')"
+release="$source/target/$host/release"
+if [[ ! -x "$release/formal-lec" ]]; then
     rm -rf "$cache"
     git clone --quiet --no-checkout https://github.com/2AMLogic/formal-lec.git "$cache"
     git -C "$cache" checkout --quiet --detach "$rev"
     CARGO_TARGET_DIR="$source/target" \
-        cargo build --release --locked --manifest-path "$source/Cargo.toml"
+        cargo build --release --locked --target "$host" --manifest-path "$source/Cargo.toml"
 fi
+"$release/formal-lec" --help >/dev/null
 echo "formal-lec $rev" >&2
-printf '%s/target/release\n' "$source"
+printf '%s\n' "$release"
