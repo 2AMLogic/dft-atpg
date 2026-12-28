@@ -237,30 +237,31 @@ impl<'a> Frames<'a> {
         }
     }
 
-    /// Runs both frames of the tests of batch `batch` and returns, for
-    /// every fault of `faults` in order, the lanes at which each
-    /// observation pin definitely detects it.
+    /// Runs both frames of the tests of batch `batch` and gives `take`,
+    /// for every fault of `faults` in order, its index and the lanes at
+    /// which each observation pin definitely detects it.
     pub(super) fn points(
         &mut self,
         batch: usize,
         faults: impl Iterator<Item = TransitionFault>,
-    ) -> Vec<Vec<u64>> {
+        take: &mut dyn FnMut(usize, Vec<u64>),
+    ) {
         match self {
             Frames::Capture { simulator, tests } => {
                 simulator
                     .simulate(chunk_of(tests, batch))
                     .expect("the patterns were checked when the diagnoser was built");
-                faults
-                    .map(|fault| simulator.detection_points(fault))
-                    .collect()
+                for (class, fault) in faults.enumerate() {
+                    take(class, simulator.detection_points(fault));
+                }
             }
             Frames::Shift { simulator, tests } => {
                 simulator
                     .simulate(chunk_of(tests, batch))
                     .expect("the tests were checked when the diagnoser was built");
-                faults
-                    .map(|fault| simulator.detection_points(fault))
-                    .collect()
+                for (class, fault) in faults.enumerate() {
+                    take(class, simulator.detection_points(fault));
+                }
             }
         }
     }
@@ -368,7 +369,7 @@ impl<'a> TransitionDiagnoser<'a> {
             classes.len(),
             log.failures.len(),
             &knowledge,
-            |batch: usize| frames.points(batch, classes.iter().map(|&(fault, _)| fault)),
+            |batch, take| frames.points(batch, classes.iter().map(|&(fault, _)| fault), take),
         );
         Ok(report(
             frames.netlist(),
@@ -402,7 +403,7 @@ pub(super) fn report<'a>(
     scheme: LaunchScheme,
     classes: &[(TransitionFault, Vec<TransitionFault>)],
     log: &FailureLog,
-    knowledge: &Knowledge,
+    knowledge: &Knowledge<'_>,
     scores: &[Score],
     limit: usize,
 ) -> TransitionDiagnosis<'a> {

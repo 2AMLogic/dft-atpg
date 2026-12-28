@@ -640,21 +640,23 @@ impl Layout {
         })
     }
 
-    /// Checks `log` against `patterns` tests and returns which lanes of
-    /// every batch are known and which failed, at every observation pin.
-    fn knowledge(&self, patterns: usize, log: &FailureLog) -> Result<Knowledge, LogError> {
-        let mut applied = vec![false; patterns];
+    /// Checks `log` against `patterns` tests and returns which points
+    /// are known and which failed. What it allocates is one word per
+    /// batch and one per failure, never one per batch and pin.
+    fn knowledge(&self, patterns: usize, log: &FailureLog) -> Result<Knowledge<'_>, LogError> {
+        let mut lanes = vec![0u64; patterns.div_ceil(64)];
         for (index, &pattern) in log.applied.iter().enumerate() {
             if pattern >= patterns {
                 return Err(LogError::UnknownAppliedPattern { index, pattern });
             }
-            if std::mem::replace(&mut applied[pattern], true) {
+            let lane = 1 << (pattern % 64);
+            if lanes[pattern / 64] & lane != 0 {
                 return Err(LogError::RepeatedPattern { index, pattern });
             }
+            lanes[pattern / 64] |= lane;
         }
         let pins = self.ranks.len();
-        let batches = patterns.div_ceil(64);
-        let mut seen = vec![vec![0; pins]; batches];
+        let mut seen = HashMap::new();
         let mut last = None;
         for (
             failure,
@@ -667,7 +669,7 @@ impl Layout {
             if pattern >= patterns {
                 return Err(LogError::UnknownPattern { failure, pattern });
             }
-            if !applied[pattern] {
+            if lanes[pattern / 64] & (1 << (pattern % 64)) == 0 {
                 return Err(LogError::UnappliedPattern { failure, pattern });
             }
             let (rank, pin) = self.locate(failure, observation)?;
@@ -675,7 +677,7 @@ impl Layout {
                 return Err(LogError::UnorderedFailure { failure });
             }
             last = Some((pattern, rank));
-            seen[pattern / 64][pin] |= 1 << (pattern % 64);
+            *seen.entry((pattern / 64, pin)).or_insert(0) |= 1 << (pattern % 64);
         }
         if let Some(cut_after) = log.cut_after {
             if log.failures.len() > cut_after {
@@ -687,48 +689,39 @@ impl Layout {
         }
         let log_cut = log.cut_after == Some(log.failures.len());
         let cut = last.filter(|_| log_cut);
-        let covered_batches = match cut {
-            Some((pattern, _)) => pattern / 64 + 1,
-            None if log_cut => 0,
-            None => batches,
-        };
-        let mut known = vec![vec![0; pins]; batches];
-        for (known, applied) in known
-            .iter_mut()
-            .take(covered_batches)
-            .zip(applied.chunks(64))
-        {
-            let lanes = applied
-                .iter()
-                .enumerate()
-                .fold(0, |lanes, (lane, &applied)| {
-                    lanes | u64::from(applied) << lane
-                });
-            for (known, &rank) in known.iter_mut().zip(&self.ranks) {
-                if rank != UNOBSERVED_RANK {
-                    *known = lanes;
-                }
-            }
+        // A cut log covers nothing past the batch of its last failure.
+        match cut {
+            Some((pattern, _)) => lanes.truncate(pattern / 64 + 1),
+            None if log_cut => lanes.clear(),
+            None => {}
         }
-        if let Some((pattern, last_rank)) = cut {
-            let edge = 1u64 << (pattern % 64);
-            let before = edge - 1;
-            for (known, &rank) in known[pattern / 64].iter_mut().zip(&self.ranks) {
-                let through_cut = before | (u64::from(rank <= last_rank) * edge);
-                *known &= through_cut;
-            }
-        }
-        let points = known
-            .iter()
-            .flatten()
-            .map(|word| word.count_ones() as usize)
-            .sum();
-        Ok(Knowledge {
-            known,
+        let mut knowledge = Knowledge {
+            ranks: &self.ranks,
+            lanes,
+            cut,
             seen,
-            points,
+            points: 0,
             log_cut,
-        })
+        };
+        let observed = self
+            .ranks
+            .iter()
+            .filter(|&&rank| rank != UNOBSERVED_RANK)
+            .count();
+        // Every batch but that of a cut knows the same lanes at every
+        // observed pin.
+        let whole = knowledge.lanes.len() - usize::from(cut.is_some());
+        let mut points: usize = knowledge.lanes[..whole]
+            .iter()
+            .map(|lanes| lanes.count_ones() as usize * observed)
+            .sum();
+        if cut.is_some() {
+            points += (0..pins)
+                .map(|pin| knowledge.known(whole, pin).count_ones() as usize)
+                .sum::<usize>();
+        }
+        knowledge.points = points;
+        Ok(knowledge)
     }
 
     /// Returns where the observation point of failure `failure` stands in
@@ -762,14 +755,52 @@ impl Layout {
     }
 }
 
-/// The lanes of every batch that are known at every observation pin, and
-/// those that failed.
-struct Knowledge {
-    known: Vec<Vec<u64>>,
-    seen: Vec<Vec<u64>>,
+/// Which points of a test set a log covers, and which of them failed.
+/// Known points are computed from the applied lanes of each batch and the
+/// cut, and only the failed words are held.
+struct Knowledge<'l> {
+    /// The [`ranks`](Layout::ranks) of the layout.
+    ranks: &'l [usize],
+    /// The applied lanes of every batch, through the batch of a cut.
+    lanes: Vec<u64>,
+    /// The pattern and the log rank of the point a cut log ends at.
+    cut: Option<(usize, usize)>,
+    /// The lanes that failed, by batch and observation pin.
+    seen: HashMap<(usize, usize), u64>,
     /// How many points the log covers.
     points: usize,
     log_cut: bool,
+}
+
+impl Knowledge<'_> {
+    /// Returns whether no point of `batch` is known.
+    fn blank(&self, batch: usize) -> bool {
+        self.lanes.get(batch).is_none_or(|&lanes| lanes == 0)
+    }
+
+    /// Returns the lanes of `batch` that are known at observation pin
+    /// `pin`.
+    fn known(&self, batch: usize, pin: usize) -> u64 {
+        let rank = self.ranks[pin];
+        let Some(&lanes) = self.lanes.get(batch) else {
+            return 0;
+        };
+        if rank == UNOBSERVED_RANK {
+            return 0;
+        }
+        match self.cut {
+            Some((pattern, last)) if pattern / 64 == batch => {
+                let edge = 1u64 << (pattern % 64);
+                lanes & ((edge - 1) | (u64::from(rank <= last) * edge))
+            }
+            _ => lanes,
+        }
+    }
+
+    /// Returns the lanes of `batch` that failed at observation pin `pin`.
+    fn seen(&self, batch: usize, pin: usize) -> u64 {
+        self.seen.get(&(batch, pin)).copied().unwrap_or(0)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -820,34 +851,28 @@ fn classes<F: Copy + Eq + std::hash::Hash>(
 }
 
 /// Scores every class over the known points of `knowledge`: `predict`
-/// runs the tests of one batch and returns, for every class in order, the
+/// runs the tests of one batch and gives, class by class in order, the
 /// lanes at which each observation pin definitely detects the fault that
 /// names it. A batch with no known point is not run.
 fn score(
     classes: usize,
     failures: usize,
-    knowledge: &Knowledge,
-    mut predict: impl FnMut(usize) -> Vec<Vec<u64>>,
+    knowledge: &Knowledge<'_>,
+    mut predict: impl FnMut(usize, &mut dyn FnMut(usize, Vec<u64>)),
 ) -> Vec<Score> {
     let mut scores = vec![Score::default(); classes];
-    let Some(first) = knowledge.known.first() else {
-        return scores;
-    };
-    let pins = first.len();
-    for (batch, known) in knowledge.known.iter().enumerate() {
-        if known.iter().all(|&word| word == 0) {
+    for batch in 0..knowledge.lanes.len() {
+        if knowledge.blank(batch) {
             continue;
         }
-        let predicted = predict(batch);
-        for (score, points) in scores.iter_mut().zip(&predicted) {
-            for pin in 0..pins {
-                let predicted = points[pin] & known[pin];
-                if predicted == 0 {
-                    continue;
+        predict(batch, &mut |class, points| {
+            for (pin, lanes) in points.into_iter().enumerate() {
+                let predicted = lanes & knowledge.known(batch, pin);
+                if predicted != 0 {
+                    scores[class].tally(predicted, knowledge.seen(batch, pin));
                 }
-                score.tally(predicted, knowledge.seen[batch][pin]);
             }
-        }
+        });
     }
     settle(&mut scores, failures);
     scores
@@ -941,14 +966,13 @@ impl<'a> Diagnoser<'a> {
             classes.len(),
             log.failures.len(),
             &knowledge,
-            |batch: usize| {
+            |batch, take| {
                 simulator
                     .simulate(chunk_of(patterns, batch))
                     .expect("the patterns were checked when the diagnoser was built");
-                classes
-                    .iter()
-                    .map(|&(fault, _)| simulator.detection_points(fault))
-                    .collect()
+                for (class, &(fault, _)) in classes.iter().enumerate() {
+                    take(class, simulator.detection_points(fault));
+                }
             },
         );
         Ok(report(
@@ -968,7 +992,7 @@ fn report<'a>(
     netlist: &'a Netlist,
     classes: &[(StuckAtFault, Vec<StuckAtFault>)],
     log: &FailureLog,
-    knowledge: &Knowledge,
+    knowledge: &Knowledge<'_>,
     scores: &[Score],
     limit: usize,
 ) -> Diagnosis<'a> {
@@ -1032,7 +1056,7 @@ mod tests {
 
         let knowledge = diagnoser.layout.knowledge(65, &log).unwrap();
         assert!(knowledge.log_cut);
-        assert_eq!(knowledge.known, [vec![0], vec![0]]);
+        assert_eq!([knowledge.known(0, 0), knowledge.known(1, 0)], [0, 0]);
         assert_eq!(knowledge.points, 0);
     }
 }

@@ -364,6 +364,20 @@ fn a_query_refuses_the_logs_the_live_diagnoser_refuses() {
     );
 }
 
+/// The v1 dictionary of [`inverter`], as first written.
+const SAVED_V1: &str = r#"{
+  "schema": "dft-atpg/dictionary/1",
+  "fault_model": "stuck_at",
+  "netlist": "4011cbdc599def43907de5bf061f248e",
+  "patterns": 2,
+  "chains": [],
+  "classes": [
+    [[0, "2"]],
+    [[0, "1"]]
+  ]
+}
+"#;
+
 /// The members of a dictionary of `y = NOT a` on the patterns 0 and 1.
 fn inverter() -> (Netlist, String) {
     let mut builder = dft_atpg::fault::NetlistBuilder::new();
@@ -383,19 +397,12 @@ fn inverter() -> (Netlist, String) {
 #[test]
 fn the_format_is_fixed() {
     let (netlist, text) = inverter();
-    let digest = text
-        .split("\"netlist\": \"")
-        .nth(1)
-        .and_then(|rest| rest.get(..32))
-        .unwrap();
     // `y` stuck at 0 fails pattern 0 and `y` stuck at 1 fails pattern 1.
     // Raw order starts with `a` stuck at 0, the class of `y` stuck at 1.
-    assert_eq!(
-        text,
-        format!(
-            "{{\n  \"schema\": \"dft-atpg/dictionary/1\",\n  \"fault_model\": \"stuck_at\",\n  \"netlist\": \"{digest}\",\n  \"patterns\": 2,\n  \"chains\": [],\n  \"classes\": [\n    [[0, \"2\"]],\n    [[0, \"1\"]]\n  ]\n}}\n"
-        )
-    );
+    // A saved v1 dictionary, digest included: a change that alters these
+    // bytes strands existing files and needs a new schema.
+    assert_eq!(text, SAVED_V1);
+    StuckAtDictionary::from_json(SAVED_V1, &netlist).unwrap();
     // White space between tokens is free.
     let dense: String = text.split_whitespace().collect();
     let loaded = StuckAtDictionary::from_json(&dense, &netlist).unwrap();
@@ -517,4 +524,74 @@ fn a_dictionary_is_bound_to_its_netlist_and_launch_scheme() {
     let loaded =
         TransitionDictionary::from_json(&transition, &netlist, LaunchScheme::OnCapture).unwrap();
     assert!(std::ptr::eq(loaded.netlist(), &netlist));
+}
+
+/// A netlist of `width` wires, each from a primary input to an output.
+fn wires(width: usize) -> Netlist {
+    let mut builder = dft_atpg::fault::NetlistBuilder::new();
+    let nets: Vec<_> = (0..width)
+        .map(|index| common::input(&mut builder, &format!("w{index}")))
+        .collect();
+    common::observe(&mut builder, &nets);
+    common::build(builder)
+}
+
+#[test]
+fn a_query_of_a_wide_dictionary_allocates_by_the_log_not_by_batch_and_pin() {
+    // At the most patterns and 1,024 pins, one mask per batch and pin
+    // would take gigabytes. The dictionaries are those of no pattern with
+    // the count raised and one prediction on the last pattern added.
+    const PINS: usize = 1024;
+    let netlist = wires(PINS);
+    let widen = |text: String| {
+        let word = (MAX_DICTIONARY_PATTERNS / 64 - 1) * PINS;
+        text.replacen(
+            "\"patterns\": 0",
+            &format!("\"patterns\": {MAX_DICTIONARY_PATTERNS}"),
+            1,
+        )
+        .replacen(
+            "[]\n  ]",
+            &format!("[[{word}, \"8000000000000000\"]]\n  ]"),
+            1,
+        )
+    };
+    let last = MAX_DICTIONARY_PATTERNS - 1;
+    let log = |cut_after| FailureLog {
+        applied: vec![last, 0],
+        failures: vec![Failure {
+            pattern: last,
+            observation: Observation::Output { index: 0 },
+        }],
+        cut_after,
+    };
+
+    let order = ChainOrder::none();
+    let stuck_at = widen(
+        Diagnoser::new(&netlist, &[], &order)
+            .unwrap()
+            .dictionary()
+            .unwrap()
+            .json(),
+    );
+    let stuck_at = StuckAtDictionary::from_json(&stuck_at, &netlist).unwrap();
+    let transition = widen(
+        TransitionDiagnoser::on_capture(&netlist, &[], &order)
+            .unwrap()
+            .dictionary()
+            .unwrap()
+            .json(),
+    );
+    let transition =
+        TransitionDictionary::from_json(&transition, &netlist, LaunchScheme::OnCapture).unwrap();
+
+    for (cut_after, known) in [(None, 2 * PINS), (Some(1), PINS + 1)] {
+        let found = stuck_at.diagnose(&log(cut_after), 4).unwrap();
+        assert_eq!(
+            (found.candidates(), found.log_cut()),
+            (1, cut_after.is_some())
+        );
+        let found = transition.diagnose(&log(cut_after), 4).unwrap();
+        assert_eq!((found.candidates(), found.known_points()), (1, known));
+    }
 }

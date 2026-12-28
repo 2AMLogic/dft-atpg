@@ -19,71 +19,14 @@
 //! [`TransitionDiagnoser`] a [`TransitionDictionary`], under either launch
 //! scheme.
 //!
-//! # What a dictionary depends on
-//!
-//! The netlist, the chain order, the pattern set and, for transition
-//! faults, the launch scheme (and for launch on shift the chain map).
-//! Loading binds a dictionary to a [`Netlist`] and rejects one that
-//! differs in any net, gate, pin, scan cell, port or fault class from the
-//! netlist it was built for. The netlist check is a consistency check and
-//! not an authentication: nothing detects an edit of the stored
-//! predictions. The patterns are not stored. A log names them by index,
-//! so it must come from the pattern set the dictionary was built for.
-//!
-//! # The format
-//!
-//! One JSON object with these members in this order, which is also the
-//! only order accepted. White space between tokens is free.
-//!
-//! | Member | Value |
-//! |---|---|
-//! | `schema` | `"dft-atpg/dictionary/1"` |
-//! | `fault_model` | `"stuck_at"` or `"transition"` |
-//! | `launch` | `"capture"` or `"shift"`; transition only |
-//! | `netlist` | 32 hex digits that identify the netlist and its classes |
-//! | `patterns` | the number of patterns, at most [`MAX_DICTIONARY_PATTERNS`] |
-//! | `chains` | the chain order: per chain, the scan cells by number |
-//! | `classes` | per fault class, in class order, its predicted failures |
-//!
-//! The predicted failures of a class are bit-packed, sparse entries
-//! `[word, "lanes"]`. With `pins` observation pins (the order of
-//! [`Netlist::combinational_outputs`]), word `batch * pins + pin` holds
-//! patterns `64 * batch` to `64 * batch + 63` at `pin`, and bit `i` of
-//! `lanes`, a lower-case hex string, says the class predicts a failure on
-//! pattern `64 * batch + i`. Words ascend strictly and no entry is zero.
-//! A pin the chain order does not observe holds no entry.
-//!
-//! ```
-//! use dft_atpg::diagnosis::{
-//!     ChainOrder, Diagnoser, Failure, FailureLog, Observation, StuckAtDictionary,
-//! };
-//! use dft_atpg::fault::{GateKind, NetlistBuilder};
-//! use dft_atpg::sim::{Pattern, Tri};
-//!
-//! let mut builder = NetlistBuilder::new();
-//! let (a, y) = (builder.net("a"), builder.net("y"));
-//! builder.add_primary_input(a);
-//! builder.add_gate(GateKind::Not, y, &[a]);
-//! builder.add_primary_output(y);
-//! let netlist = builder.build()?;
-//!
-//! let patterns = [Pattern::new([Tri::Zero]), Pattern::new([Tri::One])];
-//! let mut diagnoser = Diagnoser::new(&netlist, &patterns, &ChainOrder::none())?;
-//! let saved = diagnoser.dictionary()?.json();
-//!
-//! let dictionary = StuckAtDictionary::from_json(&saved, &netlist)?;
-//! let log = FailureLog {
-//!     applied: vec![0, 1],
-//!     failures: vec![Failure { pattern: 0, observation: Observation::Output { index: 0 } }],
-//!     cut_after: None,
-//! };
-//! assert_eq!(dictionary.diagnose(&log, 8)?.json(), diagnoser.diagnose(&log, 8)?.json());
-//! # Ok::<(), Box<dyn std::error::Error>>(())
-//! ```
+//! What a dictionary depends on and its format are documented on
+//! [`StuckAtDictionary`], the public page for both.
 
 use std::fmt::{self, Write as _};
 
-use crate::fault::{FaultSite, Netlist, ScanCellId, Sink, StuckAtFault, TransitionFault};
+use crate::fault::{
+    Driver, FaultSite, GateKind, Netlist, ScanCellId, Sink, StuckAtFault, TransitionFault,
+};
 use crate::sim::LaunchScheme;
 
 use super::{
@@ -220,13 +163,14 @@ struct Table {
 }
 
 impl Table {
-    /// Collects the predictions of `classes` classes: `predict` returns,
-    /// for one batch, one word per observation pin for every class.
+    /// Collects the predictions of `classes` classes: `predict` gives,
+    /// for one batch, one word per observation pin class by class, and
+    /// only the non-zero words of each are kept.
     fn build(
         classes: usize,
         patterns: usize,
         layout: &Layout,
-        mut predict: impl FnMut(usize) -> Vec<Vec<u64>>,
+        mut predict: impl FnMut(usize, &mut dyn FnMut(usize, Vec<u64>)),
     ) -> Result<Self, DictionaryError> {
         if patterns > MAX_DICTIONARY_PATTERNS {
             return Err(DictionaryError::TooManyPatterns { patterns });
@@ -234,13 +178,13 @@ impl Table {
         let pins = layout.ranks.len();
         let mut predictions = vec![Vec::new(); classes];
         for batch in 0..patterns.div_ceil(64) {
-            for (entries, points) in predictions.iter_mut().zip(predict(batch)) {
+            predict(batch, &mut |class, points| {
                 for (pin, lanes) in points.into_iter().enumerate() {
                     if lanes != 0 && layout.ranks[pin] != UNOBSERVED_RANK {
-                        entries.push((batch * pins + pin, lanes));
+                        predictions[class].push((batch * pins + pin, lanes));
                     }
                 }
-            }
+            });
         }
         Ok(Self {
             patterns,
@@ -250,7 +194,7 @@ impl Table {
     }
 
     /// Scores every class on the known points of `log`.
-    fn scores(&self, log: &FailureLog) -> Result<(Knowledge, Vec<Score>), LogError> {
+    fn scores(&self, log: &FailureLog) -> Result<(Knowledge<'_>, Vec<Score>), LogError> {
         let knowledge = self.layout.knowledge(self.patterns, log)?;
         let pins = self.layout.ranks.len();
         let mut scores = vec![Score::default(); self.predictions.len()];
@@ -258,8 +202,10 @@ impl Table {
             for &(word, lanes) in entries {
                 // A netlist with no observation pin has no entry.
                 let (batch, pin) = (word / pins, word % pins);
-                let predicted = lanes & knowledge.known[batch][pin];
-                score.tally(predicted, knowledge.seen[batch][pin]);
+                let predicted = lanes & knowledge.known(batch, pin);
+                if predicted != 0 {
+                    score.tally(predicted, knowledge.seen(batch, pin));
+                }
             }
         }
         settle(&mut scores, log.failures.len());
@@ -383,8 +329,70 @@ fn list(items: impl Iterator<Item = String>) -> String {
 /// The stuck-at predictions of one netlist on one pattern set.
 ///
 /// Built by [`Diagnoser::dictionary`] or loaded by
-/// [`from_json`](Self::from_json). See the [module](super) for diagnosis
-/// and the format.
+/// [`from_json`](Self::from_json). See the [module](super) for diagnosis.
+/// What follows holds for a [`TransitionDictionary`] too.
+///
+/// # What a dictionary depends on
+///
+/// The netlist, the chain order, the pattern set and, for transition
+/// faults, the launch scheme (and for launch on shift the chain map).
+/// Loading binds a dictionary to a [`Netlist`] and rejects one that
+/// differs in any net, gate, pin, scan cell, port or fault class from the
+/// netlist it was built for. The netlist check is a consistency check and
+/// not an authentication: nothing detects an edit of the stored
+/// predictions. The patterns are not stored. A log names them by index,
+/// so it must come from the pattern set the dictionary was built for.
+///
+/// # The format
+///
+/// One JSON object with these members in this order, which is also the
+/// only order accepted. White space between tokens is free.
+///
+/// | Member | Value |
+/// |---|---|
+/// | `schema` | `"dft-atpg/dictionary/1"` |
+/// | `fault_model` | `"stuck_at"` or `"transition"` |
+/// | `launch` | `"capture"` or `"shift"`; transition only |
+/// | `netlist` | 32 hex digits that identify the netlist and its classes |
+/// | `patterns` | the number of patterns, at most [`MAX_DICTIONARY_PATTERNS`] |
+/// | `chains` | the chain order: per chain, the scan cells by number |
+/// | `classes` | per fault class, in class order, its predicted failures |
+///
+/// The predicted failures of a class are bit-packed, sparse entries
+/// `[word, "lanes"]`. With `pins` observation pins (the order of
+/// [`Netlist::combinational_outputs`]), word `batch * pins + pin` holds
+/// patterns `64 * batch` to `64 * batch + 63` at `pin`, and bit `i` of
+/// `lanes`, a lower-case hex string, says the class predicts a failure on
+/// pattern `64 * batch + i`. Words ascend strictly and no entry is zero.
+/// A pin the chain order does not observe holds no entry.
+///
+/// ```
+/// use dft_atpg::diagnosis::{
+///     ChainOrder, Diagnoser, Failure, FailureLog, Observation, StuckAtDictionary,
+/// };
+/// use dft_atpg::fault::{GateKind, NetlistBuilder};
+/// use dft_atpg::sim::{Pattern, Tri};
+///
+/// let mut builder = NetlistBuilder::new();
+/// let (a, y) = (builder.net("a"), builder.net("y"));
+/// builder.add_primary_input(a);
+/// builder.add_gate(GateKind::Not, y, &[a]);
+/// builder.add_primary_output(y);
+/// let netlist = builder.build()?;
+///
+/// let patterns = [Pattern::new([Tri::Zero]), Pattern::new([Tri::One])];
+/// let mut diagnoser = Diagnoser::new(&netlist, &patterns, &ChainOrder::none())?;
+/// let saved = diagnoser.dictionary()?.json();
+///
+/// let dictionary = StuckAtDictionary::from_json(&saved, &netlist)?;
+/// let log = FailureLog {
+///     applied: vec![0, 1],
+///     failures: vec![Failure { pattern: 0, observation: Observation::Output { index: 0 } }],
+///     cut_after: None,
+/// };
+/// assert_eq!(dictionary.diagnose(&log, 8)?.json(), diagnoser.diagnose(&log, 8)?.json());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Clone, Debug)]
 pub struct StuckAtDictionary<'a> {
     netlist: &'a Netlist,
@@ -451,7 +459,8 @@ impl<'a> StuckAtDictionary<'a> {
 /// launched on capture or on shift.
 ///
 /// Built by [`TransitionDiagnoser::dictionary`] or loaded by
-/// [`from_json`](Self::from_json).
+/// [`from_json`](Self::from_json). [`StuckAtDictionary`] documents what a
+/// dictionary depends on and its format.
 #[derive(Clone, Debug)]
 pub struct TransitionDictionary<'a> {
     netlist: &'a Netlist,
@@ -560,14 +569,13 @@ impl<'a> Diagnoser<'a> {
             classes,
             layout,
         } = self;
-        let table = Table::build(classes.len(), patterns.len(), layout, |batch| {
+        let table = Table::build(classes.len(), patterns.len(), layout, |batch, take| {
             simulator
                 .simulate(chunk_of(patterns, batch))
                 .expect("the patterns were checked when the diagnoser was built");
-            classes
-                .iter()
-                .map(|&(fault, _)| simulator.detection_points(fault))
-                .collect()
+            for (class, &(fault, _)) in classes.iter().enumerate() {
+                take(class, simulator.detection_points(fault));
+            }
         })?;
         Ok(StuckAtDictionary {
             netlist: simulator.netlist(),
@@ -592,8 +600,8 @@ impl<'a> TransitionDiagnoser<'a> {
             classes,
             layout,
         } = self;
-        let table = Table::build(classes.len(), frames.len(), layout, |batch| {
-            frames.points(batch, classes.iter().map(|&(fault, _)| fault))
+        let table = Table::build(classes.len(), frames.len(), layout, |batch, take| {
+            frames.points(batch, classes.iter().map(|&(fault, _)| fault), take)
         })?;
         Ok(TransitionDictionary {
             netlist,
@@ -654,6 +662,34 @@ impl Fnv {
     }
 }
 
+/// The text of a net driver in the v1 netlist digest. Saved dictionaries
+/// depend on it, so it changes only with [`SCHEMA`].
+fn driver_tag(driver: Driver) -> String {
+    match driver {
+        Driver::PrimaryInput(index) => format!("primary input {index}"),
+        Driver::PseudoPrimaryInput(cell) => format!("the output of scan cell {}", cell.0),
+        Driver::Gate(gate) => format!("the output of gate {}", gate.0),
+    }
+}
+
+/// The text of a gate kind in the v1 netlist digest, fixed as
+/// [`driver_tag`] is.
+fn gate_tag(kind: GateKind) -> &'static str {
+    match kind {
+        GateKind::Buf => "Buf",
+        GateKind::Not => "Not",
+        GateKind::And => "And",
+        GateKind::Nand => "Nand",
+        GateKind::Or => "Or",
+        GateKind::Nor => "Nor",
+        GateKind::Xor => "Xor",
+        GateKind::Xnor => "Xnor",
+        GateKind::Mux => "Mux",
+        GateKind::Tie0 => "Tie0",
+        GateKind::Tie1 => "Tie1",
+    }
+}
+
 /// Identifies `netlist` and its fault `classes`: what the stored
 /// predictions are indexed by and what a diagnosis names.
 fn digest(netlist: &Netlist, classes: impl ExactSizeIterator<Item = Vec<[u64; 2]>>) -> u128 {
@@ -661,12 +697,12 @@ fn digest(netlist: &Netlist, classes: impl ExactSizeIterator<Item = Vec<[u64; 2]
     hash.number(netlist.num_nets() as u64);
     for net in netlist.nets() {
         hash.text(netlist.net_name(net));
-        hash.text(&netlist.driver(net).to_string());
+        hash.text(&driver_tag(netlist.driver(net)));
     }
     hash.number(netlist.num_gates() as u64);
     for gate in netlist.gates() {
         let gate = netlist.gate(gate);
-        hash.text(&format!("{:?}", gate.kind()));
+        hash.text(gate_tag(gate.kind()));
         hash.number(u64::from(gate.output().0));
     }
     hash.number(netlist.num_pins() as u64);
