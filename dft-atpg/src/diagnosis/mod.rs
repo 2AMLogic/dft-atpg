@@ -13,6 +13,8 @@
 //! [`detection_points`](crate::sim::FaultSimulator::detection_points)
 //! predicts for it with the failures a tester saw. Nothing is stored
 //! between two diagnoses: every class is simulated again for each log.
+//! A [`StuckAtDictionary`] or [`TransitionDictionary`] stores the
+//! predictions instead, for many logs against one pattern set.
 //! Transition faults, scored over the two frames of an at-speed test by
 //! [`TransitionDiagnoser`], follow below.
 //!
@@ -154,9 +156,13 @@ use crate::fault::{CollapsedFaults, Netlist, ScanCellId, StuckAtFault};
 use crate::scan::{Design, Stitched};
 use crate::sim::{check_patterns, FaultSimulator, LaunchOnShiftError, Pattern, SimulationError};
 
+mod dictionary;
 mod json;
 mod transition;
 
+pub use dictionary::{
+    DictionaryError, StuckAtDictionary, TransitionDictionary, MAX_DICTIONARY_PATTERNS,
+};
 pub use transition::{TransitionCandidate, TransitionDiagnoser, TransitionDiagnosis};
 
 /// The `schema` value of every diagnosis. It names the members of the
@@ -582,6 +588,7 @@ impl<'a> Diagnosis<'a> {
 
 /// Where every observation pin of a netlist stands in the log order under
 /// one chain order.
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Layout {
     /// The primary outputs, which come first in the log order.
     outputs: usize,
@@ -772,6 +779,22 @@ struct Score {
     extra: usize,
 }
 
+impl Score {
+    /// Counts the lanes of one word of known points at which the class
+    /// predicts a failure, `seen` holding the lanes that failed there.
+    fn tally(&mut self, predicted: u64, seen: u64) {
+        self.matched += (predicted & seen).count_ones() as usize;
+        self.extra += (predicted & !seen).count_ones() as usize;
+    }
+}
+
+/// Counts the failures of a log that each class did not predict.
+fn settle(scores: &mut [Score], failures: usize) {
+    for score in scores {
+        score.missed = failures - score.matched;
+    }
+}
+
 /// Groups raw faults into their classes, in class order: a class stands
 /// where its first raw fault does and holds its raw faults in raw order.
 /// `mappings` gives every raw fault, in raw order, with the fault that
@@ -822,15 +845,11 @@ fn score(
                 if predicted == 0 {
                     continue;
                 }
-                let seen = knowledge.seen[batch][pin];
-                score.matched += (predicted & seen).count_ones() as usize;
-                score.extra += (predicted & !seen).count_ones() as usize;
+                score.tally(predicted, knowledge.seen[batch][pin]);
             }
         }
     }
-    for score in &mut scores {
-        score.missed = failures - score.matched;
-    }
+    settle(&mut scores, failures);
     scores
 }
 
@@ -887,13 +906,7 @@ impl<'a> Diagnoser<'a> {
     ) -> Result<Self, SetupError> {
         check_patterns(netlist, patterns).map_err(SetupError::Pattern)?;
         let layout = Layout::new(netlist, chains)?;
-        let collapsed = CollapsedFaults::new(netlist);
-        let classes = classes(
-            collapsed
-                .mappings()
-                .iter()
-                .map(|mapping| (mapping.equivalence_class, mapping.fault)),
-        );
+        let classes = stuck_at_classes(netlist);
         Ok(Self {
             // An empty worklist: the diagnoser walks each class itself.
             simulator: FaultSimulator::with_faults(netlist, []),
@@ -938,30 +951,60 @@ impl<'a> Diagnoser<'a> {
                     .collect()
             },
         );
-        let (order, exact) = rank(&scores);
-        let ranked = order
-            .iter()
-            .take(limit)
-            .map(|&class| {
-                let score = scores[class];
-                Candidate {
-                    equivalent_faults: classes[class].1.clone(),
-                    matched: score.matched,
-                    missed: score.missed,
-                    extra: score.extra,
-                }
-            })
-            .collect();
-        Ok(Diagnosis {
-            netlist: simulator.netlist(),
-            applied: log.applied.len(),
-            failures: log.failures.len(),
-            log_cut: knowledge.log_cut,
-            candidates: order.len(),
-            exact,
-            ranked,
-        })
+        Ok(report(
+            simulator.netlist(),
+            classes,
+            log,
+            &knowledge,
+            &scores,
+            limit,
+        ))
     }
+}
+
+/// Ranks `scores`, one per class of `classes`, into the diagnosis of
+/// `log`.
+fn report<'a>(
+    netlist: &'a Netlist,
+    classes: &[(StuckAtFault, Vec<StuckAtFault>)],
+    log: &FailureLog,
+    knowledge: &Knowledge,
+    scores: &[Score],
+    limit: usize,
+) -> Diagnosis<'a> {
+    let (order, exact) = rank(scores);
+    let ranked = order
+        .iter()
+        .take(limit)
+        .map(|&class| {
+            let score = scores[class];
+            Candidate {
+                equivalent_faults: classes[class].1.clone(),
+                matched: score.matched,
+                missed: score.missed,
+                extra: score.extra,
+            }
+        })
+        .collect();
+    Diagnosis {
+        netlist,
+        applied: log.applied.len(),
+        failures: log.failures.len(),
+        log_cut: knowledge.log_cut,
+        candidates: order.len(),
+        exact,
+        ranked,
+    }
+}
+
+/// The stuck-at fault classes of `netlist`, as [`classes`] groups them.
+fn stuck_at_classes(netlist: &Netlist) -> Vec<(StuckAtFault, Vec<StuckAtFault>)> {
+    classes(
+        CollapsedFaults::new(netlist)
+            .mappings()
+            .iter()
+            .map(|mapping| (mapping.equivalence_class, mapping.fault)),
+    )
 }
 
 #[cfg(test)]

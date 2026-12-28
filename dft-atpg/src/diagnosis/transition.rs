@@ -16,7 +16,9 @@
 //! so the diagnoser and a fault simulation never disagree on what a test
 //! detects; the log, its validation, what is known, the three counts and
 //! the ranking are those of the [module](super) and are shared with
-//! stuck-at diagnosis. Nothing is stored between two diagnoses.
+//! stuck-at diagnosis. Nothing is stored between two diagnoses; a
+//! [`TransitionDictionary`](super::TransitionDictionary) stores the
+//! predictions for that.
 //!
 //! # The two launch schemes
 //!
@@ -98,7 +100,10 @@ use crate::sim::{
     TransitionSimulator,
 };
 
-use super::{chunk_of, classes, rank, score, ChainOrder, FailureLog, Layout, LogError, SetupError};
+use super::{
+    chunk_of, classes, rank, score, ChainOrder, FailureLog, Knowledge, Layout, LogError, Score,
+    SetupError,
+};
 
 /// The `schema` value of every transition diagnosis. It names the members
 /// of the JSON; a change to them is a change to this value.
@@ -193,7 +198,7 @@ impl<'a> TransitionDiagnosis<'a> {
 }
 
 /// The simulator of one launch scheme, and the tests it takes.
-enum Frames<'a> {
+pub(super) enum Frames<'a> {
     /// Launch on capture: every test is a [`Pattern`], its own frame 1.
     Capture {
         simulator: TransitionSimulator<'a>,
@@ -225,7 +230,7 @@ impl<'a> Frames<'a> {
     }
 
     /// Returns how many tests there are.
-    fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         match self {
             Frames::Capture { tests, .. } => tests.len(),
             Frames::Shift { tests, .. } => tests.len(),
@@ -235,7 +240,7 @@ impl<'a> Frames<'a> {
     /// Runs both frames of the tests of batch `batch` and returns, for
     /// every fault of `faults` in order, the lanes at which each
     /// observation pin definitely detects it.
-    fn points(
+    pub(super) fn points(
         &mut self,
         batch: usize,
         faults: impl Iterator<Item = TransitionFault>,
@@ -269,11 +274,11 @@ impl<'a> Frames<'a> {
 /// scan positions follow. Every transition fault equivalence class of the
 /// netlist is scored on each log.
 pub struct TransitionDiagnoser<'a> {
-    frames: Frames<'a>,
+    pub(super) frames: Frames<'a>,
     /// One entry per equivalence class, in class order: the fault that
     /// names it and its raw faults.
-    classes: Vec<(TransitionFault, Vec<TransitionFault>)>,
-    layout: Layout,
+    pub(super) classes: Vec<(TransitionFault, Vec<TransitionFault>)>,
+    pub(super) layout: Layout,
 }
 
 impl<'a> TransitionDiagnoser<'a> {
@@ -365,31 +370,15 @@ impl<'a> TransitionDiagnoser<'a> {
             &knowledge,
             |batch: usize| frames.points(batch, classes.iter().map(|&(fault, _)| fault)),
         );
-        let (order, exact) = rank(&scores);
-        let ranked = order
-            .iter()
-            .take(limit)
-            .map(|&class| {
-                let score = scores[class];
-                TransitionCandidate {
-                    equivalent_faults: classes[class].1.clone(),
-                    matched: score.matched,
-                    missed: score.missed,
-                    extra: score.extra,
-                }
-            })
-            .collect();
-        Ok(TransitionDiagnosis {
-            netlist: frames.netlist(),
-            scheme: frames.scheme(),
-            applied: log.applied.len(),
-            failures: log.failures.len(),
-            known_points: knowledge.points,
-            log_cut: knowledge.log_cut,
-            candidates: order.len(),
-            exact,
-            ranked,
-        })
+        Ok(report(
+            frames.netlist(),
+            frames.scheme(),
+            classes,
+            log,
+            &knowledge,
+            &scores,
+            limit,
+        ))
     }
 
     /// Places `chains` over the netlist of `frames` and groups its
@@ -397,17 +386,61 @@ impl<'a> TransitionDiagnoser<'a> {
     fn assemble(frames: Frames<'a>, chains: &ChainOrder) -> Result<Self, SetupError> {
         let netlist = frames.netlist();
         let layout = Layout::new(netlist, chains)?;
-        let collapsed = CollapsedTransitionFaults::new(netlist);
-        let classes = classes(
-            collapsed
-                .mappings()
-                .iter()
-                .map(|mapping| (mapping.representative, mapping.fault)),
-        );
+        let classes = transition_classes(netlist);
         Ok(Self {
             frames,
             classes,
             layout,
         })
     }
+}
+
+/// Ranks `scores`, one per class of `classes`, into the diagnosis of
+/// `log`.
+pub(super) fn report<'a>(
+    netlist: &'a Netlist,
+    scheme: LaunchScheme,
+    classes: &[(TransitionFault, Vec<TransitionFault>)],
+    log: &FailureLog,
+    knowledge: &Knowledge,
+    scores: &[Score],
+    limit: usize,
+) -> TransitionDiagnosis<'a> {
+    let (order, exact) = rank(scores);
+    let ranked = order
+        .iter()
+        .take(limit)
+        .map(|&class| {
+            let score = scores[class];
+            TransitionCandidate {
+                equivalent_faults: classes[class].1.clone(),
+                matched: score.matched,
+                missed: score.missed,
+                extra: score.extra,
+            }
+        })
+        .collect();
+    TransitionDiagnosis {
+        netlist,
+        scheme,
+        applied: log.applied.len(),
+        failures: log.failures.len(),
+        known_points: knowledge.points,
+        log_cut: knowledge.log_cut,
+        candidates: order.len(),
+        exact,
+        ranked,
+    }
+}
+
+/// The transition fault classes of `netlist`, as [`classes`] groups them.
+pub(super) fn transition_classes(
+    netlist: &Netlist,
+) -> Vec<(TransitionFault, Vec<TransitionFault>)> {
+    classes(
+        CollapsedTransitionFaults::new(netlist)
+            .mappings()
+            .iter()
+            .map(|mapping| (mapping.representative, mapping.fault)),
+    )
 }

@@ -120,8 +120,9 @@ Then milestone 2 (#2), stuck-at ATPG:
   - Milestone 5's IEEE 1450 STIL export, parallel-load scan testbenches, the
     `iapyx` oracle run, and the rest of the fault dictionary / backtrace
     diagnosis: #69 ranks stuck-at classes from a failure log, #119 ranks
-    transition classes from the failures of an at-speed test, and a stored
-    dictionary, bridging and open fault diagnosis have no issue yet.
+    transition classes from the failures of an at-speed test, #129 stores
+    either as a fault dictionary that answers failure logs without
+    simulating, and bridging and open fault diagnosis have no issue yet.
 
 ## Blocked and waiting
 
