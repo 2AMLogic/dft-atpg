@@ -108,8 +108,9 @@ impl std::error::Error for SlackError {}
 /// The faults of one equivalence class of
 /// [`CollapsedTransitionFaults`](crate::fault::CollapsedTransitionFaults)
 /// have the same tests, so a class has one slack: the minimum over its
-/// annotated members. A class with none is unannotated. Every fault of a
-/// class takes the class slack in the report.
+/// annotated members. A class with none is unannotated. Class slack orders
+/// the targets and determines which classes appear in the diagnostic list.
+/// Coverage uses the annotation of each individual fault.
 ///
 /// # The `chronos` guidance JSON
 ///
@@ -143,11 +144,11 @@ impl std::error::Error for SlackError {}
 ///     r#"{"nets": [{"net_name": "d", "worst_setup_slack_ps": -5.0}]}"#,
 /// )?;
 /// let weighting = SlackWeighting::new(0.0, 100.0)?;
-/// let test_set = TransitionFlow::new(&netlist).slack(slacks, weighting).run();
+/// let test_set = TransitionFlow::new(&netlist).slack(slacks, weighting, 10).run();
 /// let report = test_set.slack_report().unwrap();
-/// assert_eq!(report.critical_faults(), 8);
+/// assert_eq!(report.critical_faults(), 4);
 /// assert_eq!(report.weighted_coverage_pct(), Some(100.0));
-/// assert!(report.json(10).contains("dft-atpg/transition-slack-coverage/1"));
+/// assert!(report.json().contains("dft-atpg/transition-slack-coverage/1"));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone, Debug, PartialEq)]
@@ -218,19 +219,13 @@ impl<'a> SlackTable<'a> {
     /// Returns [`SlackError::UnknownSite`] for a site outside the netlist
     /// and [`SlackError::NonFiniteSlack`] for a slack that is not finite.
     pub fn set(&mut self, fault: TransitionFault, slack_ps: f64) -> Result<(), SlackError> {
-        let known = match fault.site {
-            FaultSite::Stem(net) => net.index() < self.netlist.num_nets(),
-            FaultSite::Pin(pin) => pin.index() < self.netlist.num_pins(),
-        };
-        if !known {
-            return Err(SlackError::UnknownSite { site: fault.site });
-        }
+        let index = self.fault_index(fault)?;
         if !slack_ps.is_finite() {
             return Err(SlackError::NonFiniteSlack { slack_ps });
         }
         // Adding zero turns -0.0 into 0.0.
         let slack_ps = slack_ps + 0.0;
-        let slot = &mut self.slacks[fault.index(self.netlist.num_nets())];
+        let slot = &mut self.slacks[index];
         *slot = Some(slot.map_or(slack_ps, |old| old.min(slack_ps)));
         Ok(())
     }
@@ -259,38 +254,60 @@ impl<'a> SlackTable<'a> {
     /// Returns what `fault` itself was annotated with, not the slack of its
     /// class.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if `fault` names a site outside the netlist.
-    pub fn slack(&self, fault: TransitionFault) -> Option<f64> {
-        self.slacks[fault.index(self.netlist.num_nets())]
+    /// Returns [`SlackError::UnknownSite`] for a site outside the netlist.
+    pub fn slack(&self, fault: TransitionFault) -> Result<Option<f64>, SlackError> {
+        Ok(self.slacks[self.fault_index(fault)?])
+    }
+
+    fn fault_index(&self, fault: TransitionFault) -> Result<usize, SlackError> {
+        let num_nets = self.netlist.num_nets();
+        let known = match fault.site {
+            FaultSite::Stem(net) => net.index() < num_nets,
+            FaultSite::Pin(pin) => pin.index() < self.netlist.num_pins(),
+        };
+        if !known {
+            return Err(SlackError::UnknownSite { site: fault.site });
+        }
+        Ok(fault.index(num_nets))
     }
 
     pub(super) fn netlist(&self) -> &'a Netlist {
         self.netlist
     }
 
-    /// Returns the slack of every fault's class, by
-    /// [`TransitionFault::index`].
-    pub(super) fn class_slacks(&self, classes: &CollapsedTransitionFaults) -> Vec<Option<f64>> {
+    /// Orders targets by class slack, keeping raw order for ties.
+    /// Returns class data indexed by the representative's raw fault index.
+    pub(super) fn order_targets(
+        &self,
+        classes: &CollapsedTransitionFaults,
+        targets: &mut [TransitionFault],
+    ) -> Vec<ClassSlack> {
         let num_nets = self.netlist.num_nets();
-        let mut least: Vec<Option<f64>> = vec![None; self.slacks.len()];
+        let mut class_slacks = vec![ClassSlack::default(); self.slacks.len()];
         for (mapping, &slack) in classes.mappings().iter().zip(&self.slacks) {
-            let slot = &mut least[mapping.representative.index(num_nets)];
+            let class = &mut class_slacks[mapping.representative.index(num_nets)];
+            class.faults += 1;
             if let Some(slack) = slack {
-                *slot = Some(slot.map_or(slack, |old| old.min(slack)));
+                class.slack_ps = Some(class.slack_ps.map_or(slack, |old| old.min(slack)));
             }
         }
-        classes
-            .mappings()
-            .iter()
-            .map(|mapping| least[mapping.representative.index(num_nets)])
-            .collect()
+        let slack =
+            |fault| class_slacks[classes.mapping(fault).representative.index(num_nets)].slack_ps;
+        targets.sort_by(|&a, &b| tighter(slack(a), slack(b)));
+        class_slacks
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct ClassSlack {
+    slack_ps: Option<f64>,
+    faults: usize,
+}
+
 /// Orders two class slacks: the tighter first, unannotated last.
-pub(super) fn tighter(a: Option<f64>, b: Option<f64>) -> Ordering {
+fn tighter(a: Option<f64>, b: Option<f64>) -> Ordering {
     match (a, b) {
         (Some(a), Some(b)) => a.total_cmp(&b),
         (a, b) => a.is_none().cmp(&b.is_none()),
@@ -342,8 +359,8 @@ impl SlackWeighting {
         })
     }
 
-    /// Returns the weight of a fault with `slack_ps`, within `[0, 1]`.
-    pub fn weight(&self, slack_ps: Option<f64>) -> f64 {
+    /// Returns the weight of a fault from a validated table, within `[0, 1]`.
+    fn weight(&self, slack_ps: Option<f64>) -> f64 {
         slack_ps.map_or(0.0, |slack| (1.0 - slack / self.horizon_ps).clamp(0.0, 1.0))
     }
 }
@@ -364,7 +381,8 @@ pub struct CriticalClass {
 }
 
 /// The slack-aware counts of a transition test set, over every fault of the
-/// uncollapsed universe, each with the slack of its class.
+/// uncollapsed universe, each with its own slack annotation. The list of
+/// undetected critical classes uses class slack and the run's limit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlackReport {
     weighting: SlackWeighting,
@@ -375,6 +393,7 @@ pub struct SlackReport {
     critical_untestable: usize,
     critical_aborted: usize,
     weighted_coverage_pct: Option<f64>,
+    undetected_total: usize,
     undetected: Vec<CriticalClass>,
 }
 
@@ -382,16 +401,16 @@ pub struct SlackReport {
 impl Eq for SlackReport {}
 
 impl SlackReport {
-    /// `statuses` and `slacks`, the class slacks, are in the order of the
-    /// faults of `classes`.
+    /// Statuses are in raw fault order. Class slack and the ordered targets
+    /// come from [`SlackTable::order_targets`].
     pub(super) fn new(
-        netlist: &Netlist,
-        classes: &CollapsedTransitionFaults,
-        statuses: &[TransitionStatus],
-        slacks: &[Option<f64>],
+        table: &SlackTable<'_>,
         weighting: SlackWeighting,
+        limit: usize,
+        statuses: &[TransitionStatus],
+        class_slacks: &[ClassSlack],
+        targets: &[TransitionFault],
     ) -> Self {
-        let num_nets = netlist.num_nets();
         let mut report = Self {
             weighting,
             total_faults: statuses.len(),
@@ -401,14 +420,11 @@ impl SlackReport {
             critical_untestable: 0,
             critical_aborted: 0,
             weighted_coverage_pct: None,
+            undetected_total: 0,
             undetected: Vec::new(),
         };
-        let mut sizes = vec![0; statuses.len()];
-        for mapping in classes.mappings() {
-            sizes[mapping.representative.index(num_nets)] += 1;
-        }
         let (mut detected_weight, mut total_weight) = (0.0, 0.0);
-        for ((mapping, &status), &slack) in classes.mappings().iter().zip(statuses).zip(slacks) {
+        for (&status, &slack) in statuses.iter().zip(&table.slacks) {
             let weight = weighting.weight(slack);
             total_weight += weight;
             if status == TransitionStatus::Detected {
@@ -425,8 +441,25 @@ impl SlackReport {
                 TransitionStatus::Untestable => report.critical_untestable += 1,
                 TransitionStatus::Aborted(_) => report.critical_aborted += 1,
             }
-            let fault = mapping.fault;
-            if fault == mapping.representative && status != TransitionStatus::Detected {
+        }
+        if total_weight > 0.0 {
+            report.weighted_coverage_pct = Some(detected_weight / total_weight * 100.0);
+        }
+
+        // Only representatives hold class data, including in an uncollapsed run.
+        let netlist = table.netlist();
+        for &fault in targets {
+            let index = fault.index(netlist.num_nets());
+            let class = class_slacks[index];
+            let Some(slack_ps) = class.slack_ps else {
+                continue;
+            };
+            let status = statuses[index];
+            if slack_ps > weighting.threshold_ps || status == TransitionStatus::Detected {
+                continue;
+            }
+            report.undetected_total += 1;
+            if report.undetected.len() < limit {
                 let net = match fault.site {
                     FaultSite::Stem(net) => net,
                     FaultSite::Pin(pin) => netlist.pin(pin).net,
@@ -436,21 +469,14 @@ impl SlackReport {
                     net: netlist.net_name(net).to_owned(),
                     slack_ps,
                     status,
-                    faults: sizes[fault.index(num_nets)],
+                    faults: class.faults,
                 });
             }
         }
-        if total_weight > 0.0 {
-            report.weighted_coverage_pct = Some(detected_weight / total_weight * 100.0);
-        }
-        // Stable, so ties stay in raw fault order.
-        report
-            .undetected
-            .sort_by(|a, b| a.slack_ps.total_cmp(&b.slack_ps));
         report
     }
 
-    /// Returns the faults whose class slack is at most the threshold.
+    /// Returns the number of faults whose own slack is at most the threshold.
     pub fn critical_faults(&self) -> usize {
         self.critical_faults
     }
@@ -466,19 +492,30 @@ impl SlackReport {
         self.weighted_coverage_pct
     }
 
-    /// Returns every undetected critical class, by ascending slack and then
-    /// raw fault order.
+    /// Returns the number of undetected critical classes before the limit.
+    pub fn undetected_critical_classes_total(&self) -> usize {
+        self.undetected_total
+    }
+
+    /// Returns the number of undetected critical classes left out by the limit.
+    pub fn undetected_critical_classes_cut(&self) -> usize {
+        self.undetected_total - self.undetected.len()
+    }
+
+    /// Returns the undetected critical classes, by ascending class slack
+    /// and then raw fault order, up to the limit set in
+    /// [`TransitionFlow::slack`](super::TransitionFlow::slack).
     pub fn undetected_critical_classes(&self) -> &[CriticalClass] {
         &self.undetected
     }
 
     /// Returns the report as one JSON object with a fixed key order,
-    /// listing at most `limit` undetected critical classes.
+    /// including the bounded list from [`Self::undetected_critical_classes`].
     /// `undetected_critical_classes_cut` counts those left out. `pin` is
     /// the [`PinId`](crate::fault::PinId) index of a sink pin site, and
     /// `null` for a stem. `untestable` is relative to launch on capture with
     /// held primary inputs.
-    pub fn json(&self, limit: usize) -> String {
+    pub fn json(&self) -> String {
         let mut json = String::from("{\n");
         line(&mut json, format_args!("\"schema\": \"{SCHEMA}\","));
         line(
@@ -511,22 +548,22 @@ impl SlackReport {
             &mut json,
             format_args!("\"weighted_coverage_pct\": {weighted},"),
         );
-        let listed = self.undetected.len().min(limit);
         line(
             &mut json,
             format_args!(
                 "\"undetected_critical_classes_total\": {},",
-                self.undetected.len()
+                self.undetected_critical_classes_total()
             ),
         );
         line(
             &mut json,
             format_args!(
                 "\"undetected_critical_classes_cut\": {},",
-                self.undetected.len() - listed
+                self.undetected_critical_classes_cut()
             ),
         );
-        let entries: Vec<String> = self.undetected[..listed]
+        let entries: Vec<String> = self
+            .undetected
             .iter()
             .map(|class| {
                 let pin = match class.representative.site {
@@ -587,6 +624,7 @@ mod tests {
         table: &SlackTable<'_>,
         status: impl Fn(&str, TransitionFault) -> TransitionStatus,
         weighting: SlackWeighting,
+        limit: usize,
     ) -> SlackReport {
         let classes = CollapsedTransitionFaults::new(netlist);
         let statuses: Vec<_> = classes
@@ -601,13 +639,9 @@ mod tests {
                 status(netlist.net_name(net), fault)
             })
             .collect();
-        SlackReport::new(
-            netlist,
-            &classes,
-            &statuses,
-            &table.class_slacks(&classes),
-            weighting,
-        )
+        let mut targets = classes.representatives().to_vec();
+        let class_slacks = table.order_targets(&classes, &mut targets);
+        SlackReport::new(table, weighting, limit, &statuses, &class_slacks, &targets)
     }
 
     #[test]
@@ -617,28 +651,28 @@ mod tests {
         let q = FaultSite::Stem(netlist.net_id("q").unwrap());
         let a = FaultSite::Stem(netlist.net_id("a\"").unwrap());
         let mut table = SlackTable::new(&netlist);
-        // The rise at q is in the class of d slow to rise. The other class
-        // of the chain stays unannotated.
+        // The rise at q belongs to the detected class of d slow to rise.
+        // Annotate just one member of each of the three critical classes.
         table.set(q.slow_to_rise(), -50.0).unwrap();
-        table.set(a.slow_to_rise(), 25.0).unwrap();
-        table.set(a.slow_to_fall(), 40.0).unwrap();
+        table.set(a.slow_to_rise(), 40.0).unwrap();
+        table.set(a.slow_to_fall(), 25.0).unwrap();
         let status = |net: &str, fault: TransitionFault| match (net, fault.transition) {
             ("d", SlowToRise) => TransitionStatus::Detected,
             ("a\"", SlowToRise) => TransitionStatus::Untestable,
             _ => TransitionStatus::Aborted(Aborted::UnverifiedModel),
         };
         let weighting = SlackWeighting::new(40.0, 100.0).unwrap();
-        let report = report(&netlist, &table, status, weighting);
-        // Weights: six faults of 1, two of 0.75, two of 0.6 and six of 0.
-        assert_eq!(report.total_faults, 16);
-        assert_eq!(report.annotated_faults, 10);
-        assert_eq!(report.critical_faults(), 10);
-        assert_eq!(report.critical_detected(), 6);
-        assert_eq!(report.critical_untestable, 2);
-        assert_eq!(report.critical_aborted, 2);
-        let weighted = report.weighted_coverage_pct().unwrap();
-        assert!((weighted - 600.0 / 8.7).abs() < 1e-9, "{weighted}");
-        let listed: Vec<_> = report
+        let full = report(&netlist, &table, status, weighting, 10);
+        // Weights: one fault each at 1, 0.75 and 0.6, with the other 13 at 0.
+        assert_eq!(full.total_faults, 16);
+        assert_eq!(full.annotated_faults, 3);
+        assert_eq!(full.critical_faults(), 3);
+        assert_eq!(full.critical_detected(), 1);
+        assert_eq!(full.critical_untestable, 1);
+        assert_eq!(full.critical_aborted, 1);
+        let weighted = full.weighted_coverage_pct().unwrap();
+        assert!((weighted - 100.0 / 2.35).abs() < 1e-9, "{weighted}");
+        let listed: Vec<_> = full
             .undetected_critical_classes()
             .iter()
             .map(|class| {
@@ -649,10 +683,19 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(listed, [(SlowToRise, 25.0, 2), (SlowToFall, 40.0, 2)]);
+        assert_eq!(listed, [(SlowToFall, 25.0, 2), (SlowToRise, 40.0, 2)]);
+        assert_eq!(full.undetected_critical_classes_total(), 2);
+        assert_eq!(full.undetected_critical_classes_cut(), 0);
 
         let pin = netlist.fanout(netlist.net_id("a\"").unwrap())[0].index();
-        let cut = report.json(1);
+        let one = report(&netlist, &table, status, weighting, 1);
+        assert_eq!(one.undetected_critical_classes_total(), 2);
+        assert_eq!(one.undetected_critical_classes_cut(), 1);
+        assert_eq!(
+            one.undetected_critical_classes(),
+            &full.undetected_critical_classes()[..1]
+        );
+        let cut = one.json();
         assert_eq!(
             cut,
             format!(
@@ -663,26 +706,40 @@ mod tests {
   "threshold_ps": 40,
   "horizon_ps": 100,
   "total_faults": 16,
-  "annotated_faults": 10,
-  "critical_faults": 10,
-  "critical_detected": 6,
-  "critical_untestable": 2,
-  "critical_aborted": 2,
-  "weighted_coverage_pct": 68.9655,
+  "annotated_faults": 3,
+  "critical_faults": 3,
+  "critical_detected": 1,
+  "critical_untestable": 1,
+  "critical_aborted": 1,
+  "weighted_coverage_pct": 42.5532,
   "undetected_critical_classes_total": 2,
   "undetected_critical_classes_cut": 1,
   "undetected_critical_classes": [
-    {{"net": "a\"", "pin": {pin}, "transition": "slow_to_rise", "slack_ps": 25, "status": "untestable", "faults": 2}}
+    {{"net": "a\"", "pin": {pin}, "transition": "slow_to_fall", "slack_ps": 25, "status": "aborted", "faults": 2}}
   ]
 }}
 "#
             )
         );
         assert!(json::parse(&cut).is_ok());
-        assert!(json::parse(&report.json(10)).is_ok());
-        assert!(report
-            .json(0)
-            .contains("\"undetected_critical_classes\": []\n"));
+        assert!(json::parse(&full.json()).is_ok());
+
+        let counts_only = report(&netlist, &table, status, weighting, 0);
+        assert!(counts_only.undetected_critical_classes().is_empty());
+        assert_eq!(counts_only.undetected_critical_classes_total(), 2);
+        assert_eq!(counts_only.undetected_critical_classes_cut(), 2);
+        let json = counts_only.json();
+        assert!(json.contains("\"undetected_critical_classes\": []\n"));
+        assert!(json.contains("\"undetected_critical_classes_cut\": 2,"));
+
+        table.set(a.slow_to_rise(), 25.0).unwrap();
+        let tied = report(&netlist, &table, status, weighting, 1);
+        assert_eq!(
+            tied.undetected_critical_classes()[0]
+                .representative
+                .transition,
+            SlowToRise
+        );
     }
 
     #[test]
@@ -695,9 +752,9 @@ mod tests {
             if let Some(slack) = slack {
                 table.set_net("d", slack).unwrap();
             }
-            let report = report(&netlist, &table, detected, weighting);
+            let report = report(&netlist, &table, detected, weighting, 1);
             assert_eq!(report.weighted_coverage_pct(), None);
-            assert!(report.json(1).contains("\"weighted_coverage_pct\": null,"));
+            assert!(report.json().contains("\"weighted_coverage_pct\": null,"));
         }
     }
 }

@@ -88,7 +88,6 @@ use std::slice;
 
 use super::compaction::{compact_transitions, Cubes, Fill};
 use super::report::{line, percentage};
-use super::slack::tighter;
 use super::{
     Aborted, Atpg, Counters, Outcome, SlackReport, SlackTable, SlackWeighting, Statistics, TwoFrame,
 };
@@ -203,7 +202,7 @@ pub struct TransitionFlow<'a> {
     fill: Fill,
     compaction: bool,
     collapse: bool,
-    slack: Option<(SlackTable<'a>, SlackWeighting)>,
+    slack: Option<(SlackTable<'a>, SlackWeighting, usize)>,
 }
 
 impl<'a> TransitionFlow<'a> {
@@ -256,19 +255,26 @@ impl<'a> TransitionFlow<'a> {
         self
     }
 
-    /// Orders the targets by the slack in `table` and reports what
-    /// `weighting` makes of it in
-    /// [`TransitionTestSet::slack_report`].
+    /// Orders the targets by class slack from `table`. The
+    /// [`slack report`](TransitionTestSet::slack_report) lists at most
+    /// `report_limit` undetected critical classes and computes coverage
+    /// using `weighting` and each fault's own annotation. A zero limit
+    /// keeps the metrics and omits the entries.
     ///
     /// # Panics
     ///
     /// Panics if `table` was made for a different netlist.
-    pub fn slack(mut self, table: SlackTable<'a>, weighting: SlackWeighting) -> Self {
+    pub fn slack(
+        mut self,
+        table: SlackTable<'a>,
+        weighting: SlackWeighting,
+        report_limit: usize,
+    ) -> Self {
         assert!(
             table.netlist() == self.atpg.netlist(),
             "the slack table is for another netlist"
         );
-        self.slack = Some((table, weighting));
+        self.slack = Some((table, weighting, report_limit));
         self
     }
 
@@ -293,13 +299,10 @@ impl<'a> TransitionFlow<'a> {
         } else {
             faults.clone()
         };
-        let slacks = self
-            .slack
-            .map(|(table, weighting)| (table.class_slacks(&classes), weighting));
-        if let Some((slacks, _)) = &slacks {
-            // Stable, so ties stay in raw fault order.
-            targets.sort_by(|a, b| tighter(slacks[a.index(num_nets)], slacks[b.index(num_nets)]));
-        }
+        let slack = self.slack.map(|(table, weighting, limit)| {
+            let class_slacks = table.order_targets(&classes, &mut targets);
+            (table, weighting, limit, class_slacks)
+        });
         let mut simulator = TransitionSimulator::with_faults(netlist, targets.iter().copied());
         // What the generator concluded, for a target it was asked about,
         // at the target's position among `faults`.
@@ -363,8 +366,8 @@ impl<'a> TransitionFlow<'a> {
             })
             .collect();
         let summary = TransitionSummary::new(&classes, &statuses, patterns.len());
-        let slack_report = slacks.map(|(slacks, weighting)| {
-            SlackReport::new(netlist, &classes, &statuses, &slacks, weighting)
+        let slack_report = slack.map(|(table, weighting, limit, class_slacks)| {
+            SlackReport::new(&table, weighting, limit, &statuses, &class_slacks, &targets)
         });
         TransitionTestSet {
             slack_report,
