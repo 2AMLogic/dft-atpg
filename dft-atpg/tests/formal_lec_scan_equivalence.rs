@@ -894,6 +894,15 @@ fn only_a_complete_stdout_report_with_a_matching_status_gives_a_verdict() {
     }
 }
 
+#[test]
+fn an_availability_probe_that_outlives_its_budget_is_stopped() {
+    let started = Instant::now();
+    let error = oracle::output_within(Command::new("sleep").arg("30"), Duration::from_millis(100))
+        .expect_err("the probe is still running when its budget ends");
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
 /// Compares `gold` with `gate` and returns the verdict of `formal-lec`.
 ///
 /// `case` names the comparison in every failure. The directory of the two

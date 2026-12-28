@@ -77,6 +77,9 @@ jobs:
         run: scripts/setup-oracles.sh >> "$GITHUB_PATH"
       - name: Verify concurrent setup of the pinned formal-lec
         run: |
+          # A configured build target must not move the executable.
+          CARGO_BUILD_TARGET="$(rustc -vV | sed -n 's/^host: //p')"
+          export CARGO_BUILD_TARGET
           scripts/setup-formal-lec.sh >> "$GITHUB_PATH" &
           first=$!
           scripts/setup-formal-lec.sh > /dev/null
