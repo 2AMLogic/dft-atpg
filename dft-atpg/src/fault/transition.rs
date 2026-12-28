@@ -123,6 +123,14 @@ impl Transition {
             Transition::SlowToFall => Transition::SlowToRise,
         }
     }
+
+    /// Returns `"slow_to_rise"` or `"slow_to_fall"`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Transition::SlowToRise => "slow_to_rise",
+            Transition::SlowToFall => "slow_to_fall",
+        }
+    }
 }
 
 /// A signal that is slow to change at one site of the combinational graph.

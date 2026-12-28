@@ -1,5 +1,6 @@
-//! Diagnosis from failing responses: which stuck-at faults explain the
-//! observation points that failed when a pattern set was applied.
+//! Diagnosis from failing responses: which stuck-at faults, and which
+//! transition faults, explain the observation points that failed when a
+//! pattern set was applied.
 //!
 //! # Sources
 //!
@@ -12,6 +13,8 @@
 //! [`detection_points`](crate::sim::FaultSimulator::detection_points)
 //! predicts for it with the failures a tester saw. Nothing is stored
 //! between two diagnoses: every class is simulated again for each log.
+//! Transition faults, scored over the two frames of an at-speed test by
+//! [`TransitionDiagnoser`], follow below.
 //!
 //! # The log
 //!
@@ -129,13 +132,32 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+//! # Transition faults
+//!
+//! A chip that passes every stuck-at pattern can still fail at speed, so
+//! [`TransitionDiagnoser`] scores the classes of
+//! [`CollapsedTransitionFaults`](crate::fault::CollapsedTransitionFaults)
+//! the same way over the two frames of an at-speed test. A class predicts
+//! a failure at a point when frame 1 launches its fault, leaving the site
+//! at a definite value, and frame 2 holds two known, different values at
+//! the point, the good one and the faulty one. The log, its order, what is
+//! known, the counts and the ranking are those of this module; only the
+//! predicted failures differ. Launch on capture takes [`Pattern`]s and
+//! launch on shift [`ShiftPattern`](crate::sim::ShiftPattern)s, each
+//! through the simulator that runs its frames. Its JSON names the fault
+//! model and the launch scheme, and its candidates list their raw faults
+//! with the edge each delays.
+
 use std::{collections::HashMap, fmt};
 
 use crate::fault::{CollapsedFaults, Netlist, ScanCellId, StuckAtFault};
 use crate::scan::{Design, Stitched};
-use crate::sim::{check_patterns, FaultSimulator, Pattern, SimulationError};
+use crate::sim::{check_patterns, FaultSimulator, LaunchOnShiftError, Pattern, SimulationError};
 
 mod json;
+mod transition;
+
+pub use transition::{TransitionCandidate, TransitionDiagnoser, TransitionDiagnosis};
 
 /// The `schema` value of every diagnosis. It names the members of the
 /// JSON; a change to them is a change to this value.
@@ -425,7 +447,7 @@ impl fmt::Display for ChainOrderError {
 
 impl std::error::Error for ChainOrderError {}
 
-/// Why a [`Diagnoser`] could not be built.
+/// Why a [`Diagnoser`] or a [`TransitionDiagnoser`] could not be built.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SetupError {
@@ -447,8 +469,13 @@ pub enum SetupError {
         /// The chain and position that named it again.
         again: (usize, usize),
     },
-    /// A pattern does not have one value per combinational input.
+    /// A pattern does not have one value per combinational input, or a
+    /// launch-on-shift test gives pushed-out bits that are not one per
+    /// chain.
     Pattern(SimulationError),
+    /// The chain map of a launch-on-shift diagnoser does not fit its
+    /// design, or the design has a flip-flop with a reset.
+    Shift(LaunchOnShiftError),
 }
 
 impl fmt::Display for SetupError {
@@ -473,6 +500,7 @@ impl fmt::Display for SetupError {
                 cell.0, first.0, first.1, again.0, again.1
             ),
             SetupError::Pattern(error) => write!(f, "{error}"),
+            SetupError::Shift(error) => write!(f, "{error}"),
         }
     }
 }
@@ -552,54 +580,22 @@ impl<'a> Diagnosis<'a> {
     }
 }
 
-/// The lanes of every batch that are known at every observation pin, and
-/// those that failed.
-struct Knowledge {
-    known: Vec<Vec<u64>>,
-    seen: Vec<Vec<u64>>,
-    log_cut: bool,
-}
-
-#[derive(Clone, Copy, Default)]
-struct Score {
-    matched: usize,
-    missed: usize,
-    extra: usize,
-}
-
-/// Diagnosis of one netlist on one pattern set.
-///
-/// Built by [`new`](Diagnoser::new) for a netlist, the patterns a log
-/// names by index and the chain order its scan positions follow. Every
-/// fault equivalence class of the netlist is scored on each log.
-pub struct Diagnoser<'a> {
-    simulator: FaultSimulator<'a>,
-    patterns: &'a [Pattern],
-    /// One entry per equivalence class, in class order: the fault that
-    /// names it and its raw faults.
-    classes: Vec<(StuckAtFault, Vec<StuckAtFault>)>,
-    /// The observation index of every position of every chain.
+/// Where every observation pin of a netlist stands in the log order under
+/// one chain order.
+struct Layout {
+    /// The primary outputs, which come first in the log order.
+    outputs: usize,
+    /// The observation pin of every position of every chain.
     chains: Vec<Vec<usize>>,
     /// Where each observation pin stands in the log order, or
     /// [`UNOBSERVED_RANK`] for a scan cell absent from the chains.
     ranks: Vec<usize>,
 }
 
-impl<'a> Diagnoser<'a> {
-    /// Creates a diagnoser for `netlist` on `patterns`, whose scan cells
-    /// a log names through `chains`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the first problem found: a pattern of the wrong length,
-    /// then, chain by chain and position by position, a scan cell the
-    /// netlist does not have or one that an earlier position names too.
-    pub fn new(
-        netlist: &'a Netlist,
-        patterns: &'a [Pattern],
-        chains: &ChainOrder,
-    ) -> Result<Self, SetupError> {
-        check_patterns(netlist, patterns).map_err(SetupError::Pattern)?;
+impl Layout {
+    /// Places the chains of `chains` over `netlist`, after the primary
+    /// outputs.
+    fn new(netlist: &Netlist, chains: &ChainOrder) -> Result<Self, SetupError> {
         let cells = netlist.num_scan_cells();
         let outputs = netlist.primary_outputs().len();
         let mut placed = vec![None; cells];
@@ -630,109 +626,16 @@ impl<'a> Diagnoser<'a> {
             }
             order.push(observations);
         }
-        let collapsed = CollapsedFaults::new(netlist);
-        let mut classes: Vec<(StuckAtFault, Vec<StuckAtFault>)> = Vec::new();
-        let mut seen: HashMap<StuckAtFault, usize> = HashMap::new();
-        for mapping in collapsed.mappings() {
-            let index = match seen.get(&mapping.equivalence_class) {
-                Some(&index) => index,
-                None => {
-                    let index = classes.len();
-                    seen.insert(mapping.equivalence_class, index);
-                    classes.push((mapping.equivalence_class, Vec::new()));
-                    index
-                }
-            };
-            classes[index].1.push(mapping.fault);
-        }
         Ok(Self {
-            // An empty worklist: the diagnoser walks each class itself.
-            simulator: FaultSimulator::with_faults(netlist, []),
-            patterns,
-            classes,
+            outputs,
             chains: order,
             ranks,
         })
     }
 
-    /// Returns the netlist being diagnosed.
-    pub fn netlist(&self) -> &'a Netlist {
-        self.simulator.netlist()
-    }
-
-    /// Scores every equivalence class on `log` and ranks the candidates.
-    ///
-    /// # Errors
-    ///
-    /// Returns the first [`LogError`] found: in
-    /// [`applied`](FailureLog::applied), then in
-    /// [`failures`](FailureLog::failures), then in
-    /// [`cut_after`](FailureLog::cut_after).
-    pub fn diagnose(&mut self, log: &FailureLog, limit: usize) -> Result<Diagnosis<'a>, LogError> {
-        let knowledge = self.knowledge(log)?;
-        let pins = self.ranks.len();
-        let mut scores = vec![Score::default(); self.classes.len()];
-        for (batch, chunk) in self.patterns.chunks(64).enumerate() {
-            if knowledge.known[batch].iter().all(|&word| word == 0) {
-                continue;
-            }
-            self.simulator
-                .simulate(chunk)
-                .expect("the patterns were checked when the diagnoser was built");
-            for (class, (fault, _)) in self.classes.iter().enumerate() {
-                let points = self.simulator.detection_points(*fault);
-                for pin in 0..pins {
-                    let predicted = points[pin] & knowledge.known[batch][pin];
-                    if predicted == 0 {
-                        continue;
-                    }
-                    let seen = knowledge.seen[batch][pin];
-                    scores[class].matched += (predicted & seen).count_ones() as usize;
-                    scores[class].extra += (predicted & !seen).count_ones() as usize;
-                }
-            }
-        }
-        let failures = log.failures.len();
-        for score in &mut scores {
-            score.missed = failures - score.matched;
-        }
-        let mismatches = |class: usize| scores[class].missed + scores[class].extra;
-        let mut order: Vec<usize> = (0..scores.len())
-            .filter(|&class| scores[class].matched > 0)
-            .collect();
-        order.sort_unstable_by_key(|&class| (mismatches(class), scores[class].missed, class));
-        let exact = order
-            .iter()
-            .filter(|&&class| mismatches(class) == 0)
-            .count();
-        let ranked = order
-            .iter()
-            .take(limit)
-            .map(|&class| {
-                let score = scores[class];
-                Candidate {
-                    equivalent_faults: self.classes[class].1.clone(),
-                    matched: score.matched,
-                    missed: score.missed,
-                    extra: score.extra,
-                }
-            })
-            .collect();
-        Ok(Diagnosis {
-            netlist: self.simulator.netlist(),
-            applied: log.applied.len(),
-            failures: log.failures.len(),
-            log_cut: knowledge.log_cut,
-            candidates: order.len(),
-            exact,
-            ranked,
-        })
-    }
-
-    /// Checks `log` and returns which lanes of every batch are known and
-    /// which failed, at every observation pin.
-    fn knowledge(&self, log: &FailureLog) -> Result<Knowledge, LogError> {
-        let patterns = self.patterns.len();
+    /// Checks `log` against `patterns` tests and returns which lanes of
+    /// every batch are known and which failed, at every observation pin.
+    fn knowledge(&self, patterns: usize, log: &FailureLog) -> Result<Knowledge, LogError> {
         let mut applied = vec![false; patterns];
         for (index, &pattern) in log.applied.iter().enumerate() {
             if pattern >= patterns {
@@ -808,9 +711,15 @@ impl<'a> Diagnoser<'a> {
                 *known &= through_cut;
             }
         }
+        let points = known
+            .iter()
+            .flatten()
+            .map(|word| word.count_ones() as usize)
+            .sum();
         Ok(Knowledge {
             known,
             seen,
+            points,
             log_cut,
         })
     }
@@ -820,7 +729,7 @@ impl<'a> Diagnoser<'a> {
     fn locate(&self, failure: usize, observation: Observation) -> Result<(usize, usize), LogError> {
         match observation {
             Observation::Output { index } => {
-                if index < self.netlist().primary_outputs().len() {
+                if index < self.outputs {
                     Ok((index, index))
                 } else {
                     Err(LogError::UnknownOutput {
@@ -843,6 +752,215 @@ impl<'a> Diagnoser<'a> {
                 Ok((self.ranks[pin], pin))
             }
         }
+    }
+}
+
+/// The lanes of every batch that are known at every observation pin, and
+/// those that failed.
+struct Knowledge {
+    known: Vec<Vec<u64>>,
+    seen: Vec<Vec<u64>>,
+    /// How many points the log covers.
+    points: usize,
+    log_cut: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Score {
+    matched: usize,
+    missed: usize,
+    extra: usize,
+}
+
+/// Groups raw faults into their classes, in class order: a class stands
+/// where its first raw fault does and holds its raw faults in raw order.
+/// `mappings` gives every raw fault, in raw order, with the fault that
+/// names its class.
+fn classes<F: Copy + Eq + std::hash::Hash>(
+    mappings: impl IntoIterator<Item = (F, F)>,
+) -> Vec<(F, Vec<F>)> {
+    let mut classes: Vec<(F, Vec<F>)> = Vec::new();
+    let mut seen: HashMap<F, usize> = HashMap::new();
+    for (class, fault) in mappings {
+        let index = match seen.get(&class) {
+            Some(&index) => index,
+            None => {
+                let index = classes.len();
+                seen.insert(class, index);
+                classes.push((class, Vec::new()));
+                index
+            }
+        };
+        classes[index].1.push(fault);
+    }
+    classes
+}
+
+/// Scores every class over the known points of `knowledge`: `predict`
+/// runs the tests of one batch and returns, for every class in order, the
+/// lanes at which each observation pin definitely detects the fault that
+/// names it. A batch with no known point is not run.
+fn score(
+    classes: usize,
+    failures: usize,
+    knowledge: &Knowledge,
+    mut predict: impl FnMut(usize) -> Vec<Vec<u64>>,
+) -> Vec<Score> {
+    let mut scores = vec![Score::default(); classes];
+    let Some(first) = knowledge.known.first() else {
+        return scores;
+    };
+    let pins = first.len();
+    for (batch, known) in knowledge.known.iter().enumerate() {
+        if known.iter().all(|&word| word == 0) {
+            continue;
+        }
+        let predicted = predict(batch);
+        for (score, points) in scores.iter_mut().zip(&predicted) {
+            for pin in 0..pins {
+                let predicted = points[pin] & known[pin];
+                if predicted == 0 {
+                    continue;
+                }
+                let seen = knowledge.seen[batch][pin];
+                score.matched += (predicted & seen).count_ones() as usize;
+                score.extra += (predicted & !seen).count_ones() as usize;
+            }
+        }
+    }
+    for score in &mut scores {
+        score.missed = failures - score.matched;
+    }
+    scores
+}
+
+/// Ranks the classes by `scores`: the candidates, those with a match,
+/// best first, and how many of them are exact.
+fn rank(scores: &[Score]) -> (Vec<usize>, usize) {
+    let mismatches = |class: usize| scores[class].missed + scores[class].extra;
+    let mut order: Vec<usize> = (0..scores.len())
+        .filter(|&class| scores[class].matched > 0)
+        .collect();
+    order.sort_unstable_by_key(|&class| (mismatches(class), scores[class].missed, class));
+    let exact = order
+        .iter()
+        .filter(|&&class| mismatches(class) == 0)
+        .count();
+    (order, exact)
+}
+
+/// The tests of batch `batch` of `tests`, 64 at a time.
+fn chunk_of<T>(tests: &[T], batch: usize) -> &[T] {
+    tests
+        .chunks(64)
+        .nth(batch)
+        .expect("a batch of the test set")
+}
+
+/// Diagnosis of one netlist on one pattern set.
+///
+/// Built by [`new`](Diagnoser::new) for a netlist, the patterns a log
+/// names by index and the chain order its scan positions follow. Every
+/// fault equivalence class of the netlist is scored on each log.
+pub struct Diagnoser<'a> {
+    simulator: FaultSimulator<'a>,
+    patterns: &'a [Pattern],
+    /// One entry per equivalence class, in class order: the fault that
+    /// names it and its raw faults.
+    classes: Vec<(StuckAtFault, Vec<StuckAtFault>)>,
+    layout: Layout,
+}
+
+impl<'a> Diagnoser<'a> {
+    /// Creates a diagnoser for `netlist` on `patterns`, whose scan cells
+    /// a log names through `chains`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first problem found: a pattern of the wrong length,
+    /// then, chain by chain and position by position, a scan cell the
+    /// netlist does not have or one that an earlier position names too.
+    pub fn new(
+        netlist: &'a Netlist,
+        patterns: &'a [Pattern],
+        chains: &ChainOrder,
+    ) -> Result<Self, SetupError> {
+        check_patterns(netlist, patterns).map_err(SetupError::Pattern)?;
+        let layout = Layout::new(netlist, chains)?;
+        let collapsed = CollapsedFaults::new(netlist);
+        let classes = classes(
+            collapsed
+                .mappings()
+                .iter()
+                .map(|mapping| (mapping.equivalence_class, mapping.fault)),
+        );
+        Ok(Self {
+            // An empty worklist: the diagnoser walks each class itself.
+            simulator: FaultSimulator::with_faults(netlist, []),
+            patterns,
+            classes,
+            layout,
+        })
+    }
+
+    /// Returns the netlist being diagnosed.
+    pub fn netlist(&self) -> &'a Netlist {
+        self.simulator.netlist()
+    }
+
+    /// Scores every equivalence class on `log` and ranks the candidates.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`LogError`] found: in
+    /// [`applied`](FailureLog::applied), then in
+    /// [`failures`](FailureLog::failures), then in
+    /// [`cut_after`](FailureLog::cut_after).
+    pub fn diagnose(&mut self, log: &FailureLog, limit: usize) -> Result<Diagnosis<'a>, LogError> {
+        let knowledge = self.layout.knowledge(self.patterns.len(), log)?;
+        let Self {
+            simulator,
+            patterns,
+            classes,
+            layout: _,
+        } = self;
+        let scores = score(
+            classes.len(),
+            log.failures.len(),
+            &knowledge,
+            |batch: usize| {
+                simulator
+                    .simulate(chunk_of(patterns, batch))
+                    .expect("the patterns were checked when the diagnoser was built");
+                classes
+                    .iter()
+                    .map(|&(fault, _)| simulator.detection_points(fault))
+                    .collect()
+            },
+        );
+        let (order, exact) = rank(&scores);
+        let ranked = order
+            .iter()
+            .take(limit)
+            .map(|&class| {
+                let score = scores[class];
+                Candidate {
+                    equivalent_faults: classes[class].1.clone(),
+                    matched: score.matched,
+                    missed: score.missed,
+                    extra: score.extra,
+                }
+            })
+            .collect();
+        Ok(Diagnosis {
+            netlist: simulator.netlist(),
+            applied: log.applied.len(),
+            failures: log.failures.len(),
+            log_cut: knowledge.log_cut,
+            candidates: order.len(),
+            exact,
+            ranked,
+        })
     }
 }
 
@@ -869,8 +987,9 @@ mod tests {
             cut_after: Some(0),
         };
 
-        let knowledge = diagnoser.knowledge(&log).unwrap();
+        let knowledge = diagnoser.layout.knowledge(65, &log).unwrap();
         assert!(knowledge.log_cut);
         assert_eq!(knowledge.known, [vec![0], vec![0]]);
+        assert_eq!(knowledge.points, 0);
     }
 }
