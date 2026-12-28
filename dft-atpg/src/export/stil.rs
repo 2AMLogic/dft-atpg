@@ -19,10 +19,10 @@
 //! | `Signals` | 6.8, 14 | Primary ports as `In`, `Out` or `InOut`, plus individual quoted `"scan_in[k]"` and `"scan_out[k]"` pins and `scan_en` |
 //! | `SignalGroups` | 6.14, 15 | Ordered signal expressions joined by `+`. The groups are `pi` (input only), `io` (inout), `po` (output only), `obs` (all primary outputs), `si` and `so`. Empty groups are omitted |
 //! | `ScanStructures` | 20 | One chain per scan chain with its length, serial ports and master clock. Vectors drive the active-high scan enable |
-//! | `Timing` | 18 | A timing domain with the `shift` and `at_speed` waveform tables |
+//! | `Timing` | 18 | A timing domain with the `shift` and `at_speed` waveform tables, and `shift_launch` when a pattern launches on shift |
 //! | `PatternExec`, `PatternBurst` | 16, 17 | The timing domain, the referenced burst, and its ordered `PatList` |
 //! | `W`, `V`, `Call` | 21–23 | Select a waveform table, apply a vector, or invoke a procedure |
-//! | `Procedures` | 24 | `load_unload`, `capture` and `launch_capture`. A call supplies waveform characters by signal or group, one character for each `#` in the body |
+//! | `Procedures` | 24 | `load_unload`, `capture` and `launch_capture`, and `shift_launch` when a pattern launches on shift. A call supplies waveform characters by signal or group, one character for each `#` in the body |
 //!
 //! [bnf]: https://grouper.ieee.org/groups/1450/dot0/bnf.pdf
 //! [clarifications]: https://grouper.ieee.org/groups/1450/dot0/1450_clarifications.pdf
@@ -49,10 +49,13 @@
 //! | `WaveformTable` | `Period` | Clock `P` | Compare window |
 //! |---|---|---|---|
 //! | `shift` | `10ns` | rises at `5ns`, falls at `7ns` | `1ns` to `4ns`, before the edge |
+//! | `shift_launch` | `9ns` | rises at `5ns`, falls at `7ns` | `7ns` until `8.5ns`, active at the `8ns` bench sample |
 //! | `at_speed` | `4ns` | rises at `0ns`, falls at `1ns` | `2ns` to `3ns`, between two edges |
 //!
-//! The clock rests at 0. The assumptions follow the Verilog bench, with
-//! nanoseconds as its time steps:
+//! The `shift_launch` table and procedure are written for a list that
+//! has a [`Capture::LaunchOnShift`] pattern alone, and `scan_en` falls at
+//! `7ns` in that table alone. The clock rests at 0. The assumptions follow
+//! the Verilog bench, with nanoseconds as its time steps:
 //!
 //! 1. **Load and unload.** A call to `load_unload` sets `scan_en`
 //!    to 1 and pulses the clock in the `shift` table. It drives `scan_in`
@@ -67,6 +70,21 @@
 //!    are compared from `2ns` to `3ns`, and the second pulse captures
 //!    at `4ns` with compares masked. The primary inputs hold their
 //!    drive across both edges.
+//! 4. **Launch on shift.** The load of a [`Capture::LaunchOnShift`]
+//!    pattern has one cycle more than the others and `shift_launch`
+//!    writes the last: its clock pulse is the launch edge, which rises
+//!    where a shift edge does, 10ns after the edge before it, with
+//!    `scan_en` still at 1, and compares nothing on `scan_out`. Its
+//!    period ends 4ns after the launch, so the `at_speed` table the
+//!    procedure then selects rises at the capture edge.
+//!
+//!    | Time in the cycle | What runs | IEEE 1450-1999 |
+//!    |---|---|---|
+//!    | `0ns` | `scan_en` rises and `scan_in` and the primary inputs take the bits of the call | the vector data of `V` (21), with `#` replaced by the `Call` (22, 24.5) |
+//!    | `5ns` | the launch edge rises | the drive events of a waveform (18.2, Table 9) |
+//!    | `7ns` | the clock falls and `scan_en` falls with it, 2ns after the launch | `scan_en` stays driven from its `U` to this `D` (18.4) |
+//!    | `7ns` to `8.5ns` | the primary outputs are compared at the bench sample (launch + 3ns) and masked before capture | `l` and `h` open a window that `X` closes (18.2, Table 10) |
+//!    | `9ns` | `W "at_speed"`: the capture edge rises with `scan_en` at 0 and the compares masked | the `Period` of a `WaveformTable` (18) and the `W` statement (23) |
 //!
 //! # Shifts
 //!
@@ -93,6 +111,13 @@
 //! clock at 0, so the inputs are in place from the start of the load and
 //! a synchronous reset is overridden by the shift, as in the bench.
 //!
+//! The load of a [`Capture::LaunchOnShift`] pattern has one cycle more,
+//! the `shift_launch` call after the `M` calls of `load_unload`: at edge
+//! `e` it drives the bit of position `M - e`, and at edge `M - L` the
+//! chain takes its `pushed_out` bit in place of the position it does not
+//! have. The last edge launches, and `shift_launch` holds the capture
+//! that follows.
+//!
 //! # Expected values, inouts and masks
 //!
 //! An expected bit is `L` for [`Expect::Zero`], `H` for [`Expect::One`]
@@ -112,11 +137,9 @@
 //! [`Stil::new`] returns the first [`StilError`] it finds: a signal name
 //! that cannot be written, a clock that is also a primary output, or a
 //! malformed pattern. Invalid or repeated names are checked before the
-//! pattern dimensions, and so is a launch on shift, which is refused as
-//! [`StilError::LaunchOnShift`]: this subset writes none, as its load
-//! would end in a launch edge with `scan_en` still at 1. Dimension and
-//! expectation errors wrap the same PatternError the Verilog bench
-//! returns.
+//! pattern dimensions. Dimension and expectation errors wrap the same
+//! PatternError the Verilog bench returns, a launch on shift's
+//! `pushed_out` count included.
 //!
 //! ```
 //! use dft_atpg::export::{Capture, Expect, Pattern, Stil};
@@ -185,15 +208,6 @@ pub enum StilError {
         /// The clock net.
         clock: String,
     },
-    /// A pattern is a launch-on-shift test, which this subset does not
-    /// write: its load would end in a scan-enabled launch edge, which
-    /// `load_unload` and `launch_capture` cannot give.
-    LaunchOnShift {
-        /// The pattern, numbered from 0 in the order given.
-        pattern: usize,
-        /// Its name.
-        name: String,
-    },
 }
 
 impl fmt::Display for StilError {
@@ -210,10 +224,6 @@ impl fmt::Display for StilError {
             StilError::ClockOutput { clock } => write!(
                 f,
                 "the clock `{clock}` is also a primary output; this STIL subset reserves its waveform for the clock drive"
-            ),
-            StilError::LaunchOnShift { pattern, name } => write!(
-                f,
-                "pattern {pattern} ({name}) is a launch on shift, which this STIL subset does not write"
             ),
         }
     }
@@ -394,14 +404,14 @@ impl<'a> Stil<'a> {
     /// Returns the first problem found: a signal name that cannot be
     /// written or a clock that is also a primary output, then
     /// [`PatternError::NoPatterns`] for an empty list, and then, in
-    /// `patterns` from the first, [`StilError::Name`] for a pattern name,
-    /// [`StilError::DuplicatePatternName`] and [`StilError::LaunchOnShift`].
-    /// Dimension and expectation errors wrap the [`PatternError`] the
-    /// Verilog bench returns, under [`StilError::Pattern`]:
-    /// [`PatternError::ChainCount`] or [`PatternError::ChainLength`] for
-    /// the `load` and then the `response`, then
-    /// [`PatternError::PushedOutCount`], [`PatternError::InputCount`],
-    /// [`PatternError::OutputCount`] and [`PatternError::NothingExpected`].
+    /// `patterns` from the first, [`StilError::Name`] for a pattern name
+    /// and [`StilError::DuplicatePatternName`]. Dimension and expectation
+    /// errors wrap the [`PatternError`] the Verilog bench returns, under
+    /// [`StilError::Pattern`]: [`PatternError::ChainCount`] or
+    /// [`PatternError::ChainLength`] for the `load` and then the
+    /// `response`, then [`PatternError::PushedOutCount`],
+    /// [`PatternError::InputCount`], [`PatternError::OutputCount`] and
+    /// [`PatternError::NothingExpected`].
     pub fn new(stitched: &'a Stitched, patterns: Vec<Pattern>) -> Result<Self, StilError> {
         let layout = Layout::new(stitched)?;
         if patterns.is_empty() {
@@ -416,12 +426,6 @@ impl<'a> Stil<'a> {
             check_name(name, "pattern")?;
             if !names.insert(name) {
                 return Err(StilError::DuplicatePatternName {
-                    name: name.to_owned(),
-                });
-            }
-            if details.capture == Capture::LaunchOnShift {
-                return Err(StilError::LaunchOnShift {
-                    pattern,
                     name: name.to_owned(),
                 });
             }
@@ -464,6 +468,14 @@ impl<'a> Stil<'a> {
     /// Returns the patterns the document replays, in order.
     pub fn patterns(&self) -> &[Pattern] {
         &self.patterns
+    }
+
+    /// Returns whether a pattern launches on shift, the case the
+    /// `shift_launch` table and procedure are written for.
+    fn launches_on_shift(&self) -> bool {
+        self.patterns
+            .iter()
+            .any(|pattern| pattern.capture == Capture::LaunchOnShift)
     }
 
     /// Returns the patterns as one IEEE 1450 STIL document.
@@ -542,26 +554,40 @@ impl<'a> Stil<'a> {
         out.push_str("}\n");
     }
 
-    /// Appends the `Timing` block with its two `WaveformTable`s.
+    /// Appends the `Timing` block with its `WaveformTable`s. The
+    /// `shift_launch` table, of a period that ends 4ns after its launch
+    /// edge, is written for a list that launches on shift.
     fn write_timing(&self, out: &mut String) {
         line(
             out,
             format_args!("Timing \"{}\" {{\n", self.layout.name("timing")),
         );
-        self.write_table(out, "shift", "10ns", ("5ns", "7ns"), ("1ns", "4ns"));
-        self.write_table(out, "at_speed", "4ns", ("0ns", "1ns"), ("2ns", "3ns"));
+        self.write_table(out, "shift", "10ns", ("5ns", "7ns"), None, ("1ns", "4ns"));
+        if self.launches_on_shift() {
+            self.write_table(
+                out,
+                "shift_launch",
+                "9ns",
+                ("5ns", "7ns"),
+                Some("7ns"),
+                ("7ns", "8500ps"),
+            );
+        }
+        self.write_table(out, "at_speed", "4ns", ("0ns", "1ns"), None, ("2ns", "3ns"));
         out.push_str("}\n");
     }
 
     /// Appends the `WaveformTable` called `what`, whose period is
-    /// `period`, whose clock `P` rises at `rise` and falls at `fall`, and
-    /// whose compare windows run from `open` to `close`.
+    /// `period`, whose clock `P` rises at `rise` and falls at `fall`,
+    /// whose `scan_en` at 1 falls at `enable_falls` when that is given,
+    /// and whose compare windows run from `open` to `close`.
     fn write_table(
         &self,
         out: &mut String,
         what: &str,
         period: &str,
         (rise, fall): (&str, &str),
+        enable_falls: Option<&str>,
         (open, close): (&str, &str),
     ) {
         let layout = &self.layout;
@@ -582,7 +608,9 @@ impl<'a> Stil<'a> {
             &[("0", vec![("0ns", "D")]), ("P", pulse)],
         );
         let driven = [("0", vec![("0ns", "D")]), ("1", vec![("0ns", "U")])];
-        waveforms(out, SCAN_EN, &driven);
+        let mut high = vec![("0ns", "U")];
+        high.extend(enable_falls.map(|fall| (fall, "D")));
+        waveforms(out, SCAN_EN, &[("0", vec![("0ns", "D")]), ("1", high)]);
         waveforms(out, &layout.name("si"), &driven);
         waveforms(out, &layout.name("so"), &compared(open, close));
         if let Some(pi) = layout.group("pi") {
@@ -621,8 +649,9 @@ impl<'a> Stil<'a> {
         );
     }
 
-    /// Appends the shift and capture procedures. Each first vector
-    /// specifies every port, including those substituted by its call.
+    /// Appends the shift and capture procedures, and `shift_launch` for a
+    /// list that launches on shift. Each first vector specifies every
+    /// port, including those substituted by its call.
     fn write_procedures(&self, out: &mut String) {
         let layout = &self.layout;
         let clock = &layout.clock;
@@ -674,7 +703,29 @@ impl<'a> Stil<'a> {
         let mut latch = vec![Assignment::new(clock, "P")];
         latch.extend(layout.fill("obs", 'X'));
         assignments(out, "    ", "V", &latch);
-        out.push_str("  }\n}\n");
+        out.push_str("  }\n");
+
+        if self.launches_on_shift() {
+            line(
+                out,
+                format_args!(
+                    "  \"shift_launch\" {{\n    W \"{}\";\n",
+                    layout.name("shift_launch")
+                ),
+            );
+            let mut launch = vec![Assignment::new(clock, "P"), Assignment::new(SCAN_EN, "1")];
+            launch.extend(layout.fill("si", '#'));
+            launch.extend(layout.fill("so", 'X'));
+            launch.extend(layout.fill("pi", '#'));
+            launch.extend(layout.fill("obs", '#'));
+            assignments(out, "    ", "V", &launch);
+            line(out, format_args!("    W \"{at_speed}\";\n"));
+            let mut capture = vec![Assignment::new(clock, "P"), Assignment::new(SCAN_EN, "0")];
+            capture.extend(layout.fill("obs", 'X'));
+            assignments(out, "    ", "V", &capture);
+            out.push_str("  }\n");
+        }
+        out.push_str("}\n");
     }
 
     /// Appends one Pattern block per pattern, the last with the final
@@ -703,13 +754,16 @@ impl<'a> Stil<'a> {
             let procedure = match pattern.capture {
                 Capture::Single => "capture",
                 Capture::LaunchOnCapture => "launch_capture",
-                // `new` refuses a launch on shift.
-                Capture::LaunchOnShift => unreachable!("a launch on shift reached the writer"),
+                Capture::LaunchOnShift => "shift_launch",
             };
             let mut arguments: Vec<_> = pi.into_iter().collect();
             if let Some(obs) = layout.group("obs") {
                 let expected: String = pattern.outputs.iter().copied().map(compare).collect();
                 arguments.push(Assignment::new(obs, expected));
+            }
+            if pattern.capture == Capture::LaunchOnShift {
+                let shifts = self.stitched.chain_map().shift_cycles();
+                arguments.insert(0, self.scan_in(Some(pattern), shifts));
             }
             assignments(out, "  ", &format!("Call \"{procedure}\""), &arguments);
             if index + 1 == self.patterns.len() {
@@ -722,7 +776,9 @@ impl<'a> Stil<'a> {
 
     /// Appends the `load_unload` calls of shift `index`: `load` is the
     /// pattern it loads and `unload` the pattern whose response it
-    /// compares, either of which may be absent.
+    /// compares, either of which may be absent. The launch cycle of a
+    /// load that launches on shift is not among them: `shift_launch`
+    /// writes it.
     fn write_shift(
         &self,
         out: &mut String,
@@ -731,8 +787,7 @@ impl<'a> Stil<'a> {
         unload: Option<&Pattern>,
         inputs: &[Assignment],
     ) {
-        let map = self.stitched.chain_map();
-        let shifts = map.shift_cycles();
+        let shifts = self.stitched.chain_map().shift_cycles();
         let comment = match (load, unload) {
             (Some(load), Some(unload)) => format!(
                 "the response of \"{}\" and the load of \"{}\"",
@@ -744,30 +799,54 @@ impl<'a> Stil<'a> {
         };
         line(out, format_args!("  // Shift {index}: {comment}.\n"));
         for cycle in 0..shifts {
-            let mut driven = String::with_capacity(map.num_chains());
-            let mut expected = String::with_capacity(map.num_chains());
-            for (chain_index, chain) in map.chains().iter().enumerate() {
-                let load_position = shifts - 1 - cycle;
-                driven.push(match load {
-                    Some(pattern) if load_position < chain.length() => {
-                        bit(pattern.load[chain_index][load_position])
-                    }
-                    _ => '0',
-                });
-                expected.push(match (unload, chain.length().checked_sub(cycle + 1)) {
-                    (Some(pattern), Some(position)) => {
-                        compare(pattern.response[chain_index][position])
-                    }
-                    _ => 'X',
-                });
-            }
-            let mut arguments = vec![
-                Assignment::new(self.layout.name("si"), driven),
-                Assignment::new(self.layout.name("so"), expected),
-            ];
+            let mut arguments = vec![self.scan_in(load, cycle), self.scan_out(unload, cycle)];
             arguments.extend(inputs.iter().cloned());
             assignments(out, "  ", "Call \"load_unload\"", &arguments);
         }
+    }
+
+    /// Returns the `scan_in` drives of `cycle` of a shift that loads
+    /// `load`, which may be absent.
+    ///
+    /// A load drives the bit of position `M - 1 - cycle` on its chain,
+    /// with `M` the `shift_cycles` of the chain map, and 0 past the end
+    /// of a short chain. A load that launches on shift drives position
+    /// `M - cycle` instead, and at cycle `M - L` the pushed-out bit in
+    /// place of the position a chain of length `L` does not have.
+    fn scan_in(&self, load: Option<&Pattern>, cycle: usize) -> Assignment {
+        let map = self.stitched.chain_map();
+        let shifts = map.shift_cycles();
+        let on_shift = load.is_some_and(|pattern| pattern.capture == Capture::LaunchOnShift);
+        let mut driven = String::with_capacity(map.num_chains());
+        for (chain_index, chain) in map.chains().iter().enumerate() {
+            let position = shifts + usize::from(on_shift) - 1 - cycle;
+            driven.push(match load {
+                Some(pattern) if on_shift && position == chain.length() => {
+                    bit(pattern.pushed_out[chain_index])
+                }
+                Some(pattern) if position < chain.length() => {
+                    bit(pattern.load[chain_index][position])
+                }
+                _ => '0',
+            });
+        }
+        Assignment::new(self.layout.name("si"), driven)
+    }
+
+    /// Returns the `scan_out` expectations of `cycle` of a shift that
+    /// unloads `unload`, which may be absent: cycle `t` compares position
+    /// `L - 1 - t` of the response on a chain of length `L`, and nothing
+    /// past the end of the chain.
+    fn scan_out(&self, unload: Option<&Pattern>, cycle: usize) -> Assignment {
+        let map = self.stitched.chain_map();
+        let mut expected = String::with_capacity(map.num_chains());
+        for (chain_index, chain) in map.chains().iter().enumerate() {
+            expected.push(match (unload, chain.length().checked_sub(cycle + 1)) {
+                (Some(pattern), Some(position)) => compare(pattern.response[chain_index][position]),
+                _ => 'X',
+            });
+        }
+        Assignment::new(self.layout.name("so"), expected)
     }
 
     /// Returns a binary drive assignment for the chosen input group.
