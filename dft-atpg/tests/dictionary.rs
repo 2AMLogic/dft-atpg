@@ -538,13 +538,17 @@ fn wires(width: usize) -> Netlist {
 
 #[test]
 fn a_query_of_a_wide_dictionary_allocates_by_the_log_not_by_batch_and_pin() {
-    // At the most patterns and 1,024 pins, one mask per batch and pin
-    // would take gigabytes. The dictionaries are those of no pattern with
-    // the count raised and one prediction on the last pattern added.
-    const PINS: usize = 1024;
-    let netlist = wires(PINS);
+    // A dense query would take gigabytes. Also exercise the last legal
+    // word at and beyond the largest u32 index.
+    for (pins, pin) in [(1024, 0), (16_384, 16_383), (16_385, 16_384)] {
+        check_sparse_query(pins, pin);
+    }
+}
+
+fn check_sparse_query(pins: usize, pin: usize) {
+    let netlist = wires(pins);
+    let word = (MAX_DICTIONARY_PATTERNS as u64 / 64 - 1) * pins as u64 + pin as u64;
     let widen = |text: String| {
-        let word = (MAX_DICTIONARY_PATTERNS / 64 - 1) * PINS;
         text.replacen(
             "\"patterns\": 0",
             &format!("\"patterns\": {MAX_DICTIONARY_PATTERNS}"),
@@ -561,7 +565,7 @@ fn a_query_of_a_wide_dictionary_allocates_by_the_log_not_by_batch_and_pin() {
         applied: vec![last, 0],
         failures: vec![Failure {
             pattern: last,
-            observation: Observation::Output { index: 0 },
+            observation: Observation::Output { index: pin },
         }],
         cut_after,
     };
@@ -574,7 +578,14 @@ fn a_query_of_a_wide_dictionary_allocates_by_the_log_not_by_batch_and_pin() {
             .unwrap()
             .json(),
     );
-    let stuck_at = StuckAtDictionary::from_json(&stuck_at, &netlist).unwrap();
+    let loaded = StuckAtDictionary::from_json(&stuck_at, &netlist).unwrap();
+    assert_eq!(loaded.json(), stuck_at);
+    let first_invalid = MAX_DICTIONARY_PATTERNS as u64 / 64 * pins as u64;
+    let outside = stuck_at.replacen(&format!("[{word},"), &format!("[{first_invalid},"), 1);
+    assert!(matches!(
+        StuckAtDictionary::from_json(&outside, &netlist),
+        Err(DictionaryError::EntryOutOfRange { .. })
+    ));
     let transition = widen(
         TransitionDiagnoser::on_capture(&netlist, &[], &order)
             .unwrap()
@@ -585,13 +596,49 @@ fn a_query_of_a_wide_dictionary_allocates_by_the_log_not_by_batch_and_pin() {
     let transition =
         TransitionDictionary::from_json(&transition, &netlist, LaunchScheme::OnCapture).unwrap();
 
-    for (cut_after, known) in [(None, 2 * PINS), (Some(1), PINS + 1)] {
-        let found = stuck_at.diagnose(&log(cut_after), 4).unwrap();
+    for (cut_after, known) in [(None, 2 * pins), (Some(1), pins + pin + 1)] {
+        let found = loaded.diagnose(&log(cut_after), 4).unwrap();
         assert_eq!(
-            (found.candidates(), found.log_cut()),
-            (1, cut_after.is_some())
+            (found.candidates(), found.exact(), found.log_cut()),
+            (1, 1, cut_after.is_some())
         );
         let found = transition.diagnose(&log(cut_after), 4).unwrap();
-        assert_eq!((found.candidates(), found.known_points()), (1, known));
+        assert_eq!((found.exact(), found.known_points()), (1, known as u64));
     }
+}
+
+#[test]
+fn a_passing_log_can_cover_more_than_u32_max_points() {
+    // With a constant output there are no transition detections to store.
+    // The passing log alone covers 2^32 pattern/output pairs.
+    const PINS: usize = 1024;
+    const PATTERNS: usize = 1 << 22;
+    let mut builder = dft_atpg::fault::NetlistBuilder::new();
+    for pin in 0..PINS {
+        let y = common::gate(
+            &mut builder,
+            &format!("y{pin}"),
+            dft_atpg::fault::GateKind::Tie0,
+            &[],
+        );
+        builder.add_primary_output(y);
+    }
+    let netlist = common::build(builder);
+    let text = TransitionDiagnoser::on_capture(&netlist, &[], &ChainOrder::none())
+        .unwrap()
+        .dictionary()
+        .unwrap()
+        .json()
+        .replacen("\"patterns\": 0", &format!("\"patterns\": {PATTERNS}"), 1);
+    let dictionary =
+        TransitionDictionary::from_json(&text, &netlist, LaunchScheme::OnCapture).unwrap();
+    let log = FailureLog {
+        applied: (0..PATTERNS).collect(),
+        failures: vec![],
+        cut_after: None,
+    };
+    let diagnosis = dictionary.diagnose(&log, 1).unwrap();
+    assert_eq!(diagnosis.candidates(), 0);
+    assert_eq!(diagnosis.known_points(), 1u64 << 32);
+    assert!(diagnosis.json().contains("\"known_points\": 4294967296,"));
 }

@@ -150,7 +150,7 @@ impl fmt::Display for DictionaryError {
 impl std::error::Error for DictionaryError {}
 
 /// One stored word of predictions: the word index and its lanes.
-type Entry = (usize, u64);
+type Entry = (u64, u64);
 
 /// What both fault models store: the chain order, the pattern count and
 /// the predicted failures of every class.
@@ -175,13 +175,14 @@ impl Table {
         if patterns > MAX_DICTIONARY_PATTERNS {
             return Err(DictionaryError::TooManyPatterns { patterns });
         }
-        let pins = layout.ranks.len();
+        let pins = layout.ranks.len() as u64;
         let mut predictions = vec![Vec::new(); classes];
         for batch in 0..patterns.div_ceil(64) {
             predict(batch, &mut |class, points| {
                 for (pin, lanes) in points.into_iter().enumerate() {
                     if lanes != 0 && layout.ranks[pin] != UNOBSERVED_RANK {
-                        predictions[class].push((batch * pins + pin, lanes));
+                        let word = batch as u64 * pins + pin as u64;
+                        predictions[class].push((word, lanes));
                     }
                 }
             });
@@ -196,12 +197,13 @@ impl Table {
     /// Scores every class on the known points of `log`.
     fn scores(&self, log: &FailureLog) -> Result<(Knowledge<'_>, Vec<Score>), LogError> {
         let knowledge = self.layout.knowledge(self.patterns, log)?;
-        let pins = self.layout.ranks.len();
+        let pins = self.layout.ranks.len() as u64;
         let mut scores = vec![Score::default(); self.predictions.len()];
         for (score, entries) in scores.iter_mut().zip(&self.predictions) {
             for &(word, lanes) in entries {
-                // A netlist with no observation pin has no entry.
-                let (batch, pin) = (word / pins, word % pins);
+                // Stored entries have a valid batch and pin, which both fit
+                // in usize even when the combined word index does not.
+                let (batch, pin) = ((word / pins) as usize, (word % pins) as usize);
                 let predicted = lanes & knowledge.known(batch, pin);
                 if predicted != 0 {
                     score.tally(predicted, knowledge.seen(batch, pin));
@@ -260,11 +262,12 @@ impl Table {
             let mut cells = Vec::new();
             reader.list(|reader, _| {
                 let offset = reader.offset;
-                let cell =
-                    u32::try_from(reader.number()?).map_err(|_| DictionaryError::Syntax {
+                let cell = u32::try_from(reader.number::<u64>()?).map_err(|_| {
+                    DictionaryError::Syntax {
                         offset,
                         expected: "a scan cell number",
-                    })?;
+                    }
+                })?;
                 cells.push(ScanCellId(cell));
                 Ok(())
             })?;
@@ -276,9 +279,10 @@ impl Table {
         reader.punctuation(b',', "`,`")?;
 
         reader.member("classes")?;
-        let pins = layout.ranks.len();
-        let batches = patterns.div_ceil(64);
-        let words = batches.saturating_mul(pins);
+        let pins = layout.ranks.len() as u64;
+        let batches = patterns.div_ceil(64) as u64;
+        // Pin IDs are u32 and the pattern limit allows at most 2^18 batches.
+        let words = batches * pins;
         // The lanes of the last batch that hold a pattern.
         let tail = u64::MAX >> ((64 - patterns % 64) % 64);
         let mut predictions = Vec::new();
@@ -296,9 +300,11 @@ impl Table {
                 if entries.last().is_some_and(|&(before, _)| before >= word) {
                     return Err(DictionaryError::UnorderedEntry { class, entry });
                 }
+                // The word bound ensures the batch exists and pins is nonzero.
+                // The remainder is below pins, which comes from the layout.
                 if word >= words
-                    || layout.ranks[word % pins] == UNOBSERVED_RANK
-                    || (word / pins + 1 == batches && lanes & !tail != 0)
+                    || layout.ranks[(word % pins) as usize] == UNOBSERVED_RANK
+                    || (word / pins == batches - 1 && lanes & !tail != 0)
                 {
                     return Err(DictionaryError::EntryOutOfRange { class, entry });
                 }
@@ -364,7 +370,8 @@ fn list(items: impl Iterator<Item = String>) -> String {
 /// patterns `64 * batch` to `64 * batch + 63` at `pin`, and bit `i` of
 /// `lanes`, a lower-case hex string, says the class predicts a failure on
 /// pattern `64 * batch + i`. Words ascend strictly and no entry is zero.
-/// A pin the chain order does not observe holds no entry.
+/// Word indices are unsigned 64-bit integers. A pin the chain order does
+/// not observe holds no entry.
 ///
 /// ```
 /// use dft_atpg::diagnosis::{
@@ -827,7 +834,7 @@ impl<'t> Reader<'t> {
     }
 
     /// Reads a non-negative integer without a leading zero.
-    fn number(&mut self) -> Result<usize, DictionaryError> {
+    fn number<T: std::str::FromStr>(&mut self) -> Result<T, DictionaryError> {
         self.peek();
         let rest = &self.text.as_bytes()[self.offset..];
         let length = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
@@ -891,5 +898,34 @@ impl<'t> Reader<'t> {
             None => Ok(()),
             Some(_) => self.error("the end of the text"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn building_sparse_predictions_keeps_word_indices_above_u32_max() {
+        let pins = 16_385;
+        let layout = Layout {
+            outputs: pins,
+            observed: pins,
+            chains: vec![],
+            ranks: (0..pins).collect(),
+        };
+        let last_batch = MAX_DICTIONARY_PATTERNS / 64 - 1;
+        let table = Table::build(1, MAX_DICTIONARY_PATTERNS, &layout, |batch, take| {
+            if batch == last_batch {
+                let mut points = vec![0; pins];
+                points[pins - 1] = 1 << 63;
+                take(0, points);
+            }
+        })
+        .unwrap();
+
+        // 2^18 batches of 16,385 pins, less one for the final word.
+        let word = (1u64 << 32) + (1u64 << 18) - 1;
+        assert_eq!(table.predictions[0], [(word, 1 << 63)]);
     }
 }

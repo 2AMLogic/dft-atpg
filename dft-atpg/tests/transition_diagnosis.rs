@@ -39,7 +39,7 @@ use shift::{bits, build, chains, counter, hold, input, sieve, stitch, tri, weave
 type Point = (usize, usize);
 
 /// The three counts of one class: matched, missed and extra.
-type Score = (usize, usize, usize);
+type Score = (u64, u64, u64);
 
 /// The two frames of one test: the net values of frame 1, and the
 /// combinational inputs of frame 2.
@@ -218,7 +218,7 @@ fn score(
         .iter()
         .filter(|&&point| known(point) && !seen.contains(&point))
         .count();
-    (matched, seen.len() - matched, extra)
+    (matched as u64, (seen.len() - matched) as u64, extra as u64)
 }
 
 /// The candidates the oracle expects for `seen`, best first: the index
@@ -374,10 +374,10 @@ impl<'a> Tester<'a> {
 
     /// How many points the tester covers: those of the applied tests,
     /// through the last failure of a log cut at its end and no further.
-    fn known_points(&self, log: &FailureLog) -> usize {
+    fn known_points(&self, log: &FailureLog) -> u64 {
         let cut = log.cut_after.filter(|&cut| cut == log.failures.len());
         let Some(last) = cut.map(|cut| &log.failures[cut - 1]) else {
-            return log.applied.len() * self.observed;
+            return log.applied.len() as u64 * self.observed as u64;
         };
         let pin = match last.observation {
             Observation::Output { index } => index,
@@ -394,15 +394,15 @@ impl<'a> Tester<'a> {
             .applied
             .iter()
             .filter(|&&pattern| pattern < last.pattern)
-            .count()
-            * self.observed;
+            .count() as u64
+            * self.observed as u64;
         let through = self
             .places
             .iter()
             .flatten()
             .filter(|&&place| place <= last_place)
             .count();
-        before + through
+        before + through as u64
     }
 }
 
@@ -516,7 +516,7 @@ fn check_every_fault(
             .unwrap_or_else(|| panic!("{name}: {fault:?} does not rank first"));
         assert_eq!(
             (own.matched, own.missed, own.extra),
-            (seen.len(), 0, 0),
+            (seen.len() as u64, 0, 0),
             "{name}: {fault:?}"
         );
         assert_eq!(
@@ -558,7 +558,7 @@ fn check_every_fault(
                 diagnosis.failures(),
                 diagnosis.known_points()
             ),
-            (tests, seen.len(), tests * tester.observed),
+            (tests, seen.len(), tests as u64 * tester.observed as u64),
             "{name}: {fault:?}"
         );
         assert!(!diagnosis.log_cut());
@@ -747,7 +747,7 @@ fn check_cuts<'a>(
             &|p| known(&tester, &every, None, p),
             usize::MAX,
         );
-        assert_eq!(counts(&diagnosis, fault), (seen.len(), 0, 0));
+        assert_eq!(counts(&diagnosis, fault), (seen.len() as u64, 0, 0));
     }
 
     // A cut before any failure covers no point.
@@ -784,7 +784,7 @@ fn check_cuts<'a>(
         );
         assert_eq!(
             counts(&diagnosis, fault),
-            (kept + 1, 0, 0),
+            (kept as u64 + 1, 0, 0),
             "{name}: cut after {kept}"
         );
     }
@@ -796,7 +796,8 @@ fn check_cuts<'a>(
     assert_eq!(diagnosis.known_points(), tester.known_points(&log));
     let covered = diagnosis.known_points();
     assert!(
-        covered > tester.observed * 64 && covered < every.len() * tester.observed,
+        covered > tester.observed as u64 * 64
+            && covered < every.len() as u64 * tester.observed as u64,
         "{name}: {covered}"
     );
 
@@ -856,7 +857,7 @@ fn check_cuts<'a>(
     assert!(!diagnosis.log_cut());
     assert_eq!(
         diagnosis.known_points(),
-        every.len() * outputs,
+        every.len() as u64 * outputs as u64,
         "{name}: unlisted cells"
     );
     let seen_outputs: BTreeSet<Point> = at_outputs.iter().copied().collect();
@@ -867,7 +868,7 @@ fn check_cuts<'a>(
         &|p| known(&tester, &every, None, p),
         usize::MAX,
     );
-    assert_eq!(counts(&diagnosis, fault), (at_outputs.len(), 0, 0));
+    assert_eq!(counts(&diagnosis, fault), (at_outputs.len() as u64, 0, 0));
     let log = tester.log(&every, &seen, Some(1));
     let diagnosis = diagnoser.diagnose(&log, usize::MAX).unwrap();
     assert!(diagnosis.log_cut());
@@ -1126,7 +1127,7 @@ fn a_stuck_at_log_ranks_under_launch_on_capture_with_no_exact_candidate() {
                 (
                     patterns.len(),
                     seen.len(),
-                    patterns.len() * tester.observed,
+                    patterns.len() as u64 * tester.observed as u64,
                     false
                 ),
                 "{name}: {fault:?}"
@@ -1222,7 +1223,7 @@ fn a_stuck_at_log_ranks_under_launch_on_shift_with_no_exact_candidate() {
             check_ranking(&diagnosis, &classes, &seen, &|_| true, usize::MAX);
             assert_eq!(
                 diagnosis.known_points(),
-                tests.len() * tester.observed,
+                tests.len() as u64 * tester.observed as u64,
                 "{name}: {fault:?}"
             );
             ranked += usize::from(!diagnosis.ranked().is_empty());

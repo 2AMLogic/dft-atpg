@@ -115,11 +115,11 @@ pub struct TransitionCandidate {
     /// Every raw fault of the class, in raw order.
     pub equivalent_faults: Vec<TransitionFault>,
     /// Known points that failed and the class predicts.
-    pub matched: usize,
+    pub matched: u64,
     /// Known points that failed and the class does not predict.
-    pub missed: usize,
+    pub missed: u64,
     /// Known points that passed and the class predicts a failure at.
-    pub extra: usize,
+    pub extra: u64,
 }
 
 /// What a [`FailureLog`] says about the transition faults of a netlist on
@@ -130,7 +130,7 @@ pub struct TransitionDiagnosis<'a> {
     pub(super) scheme: LaunchScheme,
     pub(super) applied: usize,
     pub(super) failures: usize,
-    pub(super) known_points: usize,
+    pub(super) known_points: u64,
     pub(super) log_cut: bool,
     pub(super) candidates: usize,
     pub(super) exact: usize,
@@ -156,7 +156,7 @@ impl<'a> TransitionDiagnosis<'a> {
     /// Returns how many observation points the log covers: those of the
     /// applied tests the chain order lists, through the cut if there is
     /// one. Every known point either failed or passed.
-    pub fn known_points(&self) -> usize {
+    pub fn known_points(&self) -> u64 {
         self.known_points
     }
 
