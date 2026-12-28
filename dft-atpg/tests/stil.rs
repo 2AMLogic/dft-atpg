@@ -8,9 +8,10 @@
 //! tables, call substitutions and pattern blocks from the text alone. Every
 //! fixture is an original construction: [`weave`] is wired by hand from the equations in
 //! its doc comment, and its expected responses are the good values of
-//! [`FaultSimulator`] and [`TransitionSimulator`] on its own patterns, as
-//! the Icarus oracles take them, with a few masked by hand. Nothing here
-//! runs an external tool.
+//! [`FaultSimulator`], [`TransitionSimulator`] and [`LaunchOnShiftSimulator`]
+//! on its own patterns, as the Icarus oracles take them, with a few masked
+//! by hand. The STIL baseline of `fixtures/` was captured on the build base,
+//! as its `README.md` records. Nothing here runs an external tool.
 //!
 //! [bnf]: https://grouper.ieee.org/groups/1450/dot0/bnf.pdf
 //! [clarifications]: https://grouper.ieee.org/groups/1450/dot0/1450_clarifications.pdf
@@ -24,18 +25,35 @@
 //!   scan response including the masks, the pattern order, the scan enable
 //!   at every edge, the number of functional edges, where the outputs are
 //!   sampled, and that the launch-to-capture interval is shorter than the
-//!   shift period.
+//!   shift period. The batch launches on shift, on capture and captures
+//!   once, in one document.
 //! - [`the_decoded_stimuli_detect_the_faults_of_the_originals`] replays
 //!   the decoded stimuli and the original stimuli through the simulators,
 //!   compares the exact detections, and then checks the decoded expected
 //!   values against the good circuit, masks apart.
+//! - [`a_launch_on_shift_is_written_as_the_bench_replays_it`] runs the
+//!   Verilog bench of the same batch as its text reads, edge by edge and
+//!   comparison by comparison, and holds the document to it: the load of
+//!   a launch on shift, pushed-out bits and short-chain padding included,
+//!   the inputs at every edge, the timing of its launch and capture edges,
+//!   and the responses of every pattern in the shift after it.
+//!   [`a_launch_whose_scan_enable_falls_a_shift_cycle_early_differs_from_the_bench`]
+//!   moves one launch a cycle earlier in the text and shows the same
+//!   comparison finding the timing.
+//! - [`stuck_at_and_launch_on_capture_patterns_keep_their_bytes`] holds
+//!   the document of a batch with no launch on shift to the bytes captured
+//!   on the build base, in `fixtures/`.
 
 use std::collections::HashMap;
 
-use dft_atpg::export::{Capture, Expect, Pattern as ScanTest, PatternError, Stil, StilError};
+use dft_atpg::export::{
+    launch_on_shift, Capture, Expect, Pattern as ScanTest, PatternError, Stil, StilError, Testbench,
+};
 use dft_atpg::fault::{GateKind, NetId, Netlist, ScanCellId, StuckAtFault, TransitionFault};
 use dft_atpg::scan::{Clock, Design, DesignBuilder, Reset, Stitched, SCAN_EN, SCAN_IN, SCAN_OUT};
-use dft_atpg::sim::{FaultSimulator, Pattern, TransitionSimulator, Tri};
+use dft_atpg::sim::{
+    FaultSimulator, LaunchOnShiftSimulator, Pattern, ShiftPattern, TransitionSimulator, Tri,
+};
 
 use Expect::{DontCare, One, Zero};
 
@@ -733,6 +751,286 @@ fn runs(edges: &[Edge], enable: &[bool], wanted: bool) -> Vec<Vec<Edge>> {
     runs
 }
 
+/// Returns the time of the first `event` on `signal` after `from`.
+fn first_drive_after(vectors: &[Vector], signal: &str, event: &str, from: i64) -> Option<i64> {
+    vectors
+        .iter()
+        .flat_map(|vector| &vector.events)
+        .filter(|(s, at, e)| s == signal && e == event && *at > from)
+        .map(|(_, at, _)| *at)
+        .min()
+}
+
+// --- The bench, as its text runs ---------------------------------------------
+
+/// One rising edge of the clock in the bench, with what the bench drives
+/// at it.
+#[derive(Clone, Debug)]
+struct ReplayEdge {
+    time: i64,
+    /// The pattern the edge belongs to, numbered as the bench numbers them.
+    pattern: usize,
+    /// Whether the edge is in the unload of its pattern.
+    unloading: bool,
+    enable: bool,
+    /// What `scan_in` carries, chain 0 first.
+    scan_in: Vec<bool>,
+    /// What the other driven ports of the design carry, each by the name
+    /// the STIL document gives its port: an `inout` port by its driven bit.
+    ports: Vec<(String, bool)>,
+}
+
+/// One comparison of the bench: `signal` must show `expected` at `time`.
+#[derive(Clone, Debug)]
+struct ReplayCompare {
+    time: i64,
+    pattern: usize,
+    /// The unload cycle of its pattern the comparison is in, if it is in one.
+    unload: Option<usize>,
+    signal: String,
+    expected: bool,
+}
+
+/// What the bench does, read from its text: every rising edge of its
+/// clock, every comparison it makes and every change of its scan enable.
+#[derive(Debug)]
+struct Replay {
+    edges: Vec<ReplayEdge>,
+    compares: Vec<ReplayCompare>,
+    enables: Vec<(i64, bool)>,
+}
+
+/// The `initial` block of a bench while its statements run one by one.
+struct Runner<'a> {
+    /// The bench nets behind `clk`, `scan_en` and `scan_in`.
+    clock: &'a str,
+    enable: &'a str,
+    scan_in: &'a str,
+    /// The ports of the design, each by the bench net it is connected to.
+    ports: &'a [(&'a str, &'a str)],
+    /// The register that drives each `inout` port, by the net of the port.
+    drives: &'a [(&'a str, &'a str)],
+    /// The name and the statements of the pulse task.
+    pulse: &'a str,
+    task: &'a [&'a str],
+    time: i64,
+    high: bool,
+    pattern: usize,
+    cycle: Option<usize>,
+    skipping: bool,
+    values: HashMap<&'a str, Vec<bool>>,
+    replay: Replay,
+}
+
+impl<'a> Runner<'a> {
+    /// Returns the bit a bench net carries, through the register that
+    /// drives an `inout` port.
+    fn bit(&self, net: &str) -> Option<bool> {
+        let bits = self.values.get(net).or_else(|| {
+            self.drives
+                .iter()
+                .find(|(wire, _)| *wire == net)
+                .and_then(|(_, drive)| self.values.get(*drive))
+        })?;
+        assert_eq!(bits.len(), 1, "{net} is a scalar");
+        Some(bits[0])
+    }
+
+    /// Records the rising edge of the clock that begins now.
+    fn edge(&mut self) {
+        let scan_in = &self.values[self.scan_in];
+        let width = scan_in.len();
+        let ports = self
+            .ports
+            .iter()
+            .filter(|(_, port)| !matches!(*port, "clk" | SCAN_EN | SCAN_IN | SCAN_OUT))
+            .filter_map(|(net, port)| self.bit(net).map(|bit| ((*port).to_owned(), bit)))
+            .collect();
+        self.replay.edges.push(ReplayEdge {
+            time: self.time,
+            pattern: self.pattern,
+            unloading: self.cycle.is_some(),
+            enable: self.bit(self.enable).expect("the bench drives scan_en"),
+            scan_in: (0..width).map(|chain| scan_in[width - 1 - chain]).collect(),
+            ports,
+        });
+    }
+
+    /// Assigns `bits` to the bench net `net`, and records the clock edge
+    /// or the change of scan enable that follows.
+    fn assign(&mut self, net: &'a str, bits: Vec<bool>) {
+        self.values.insert(net, bits.clone());
+        if net == self.clock {
+            if bits[0] && !self.high {
+                self.edge();
+            }
+            self.high = bits[0];
+        }
+        if net == self.enable
+            && self
+                .replay
+                .enables
+                .last()
+                .is_none_or(|(_, value)| *value != bits[0])
+        {
+            self.replay.enables.push((self.time, bits[0]));
+        }
+    }
+
+    /// Runs one statement of the block.
+    fn step(&mut self, line: &'a str) {
+        let line = line.trim();
+        if self.skipping {
+            self.skipping = line != "end";
+            return;
+        }
+        if let Some(rest) = line.strip_prefix("// Pattern ") {
+            let (index, _) = rest.split_once(' ').expect("a pattern number");
+            self.pattern = index.parse().expect("a pattern number");
+            self.cycle = None;
+            return;
+        }
+        if let Some(rest) = line.strip_prefix("// Unload cycle ") {
+            let (index, _) = rest.split_once(' ').expect("a cycle number");
+            self.cycle = Some(index.parse().expect("a cycle number"));
+            return;
+        }
+        if line.starts_with("//") || line.starts_with('$') {
+            return;
+        }
+        if let Some(delay) = line
+            .strip_prefix('#')
+            .and_then(|rest| rest.strip_suffix(';'))
+        {
+            self.time += delay.parse::<i64>().expect("a delay");
+        } else if let Some((net, literal)) = line.split_once(" = ") {
+            let bits = literal
+                .strip_suffix(';')
+                .expect("an assignment ends with a semicolon")
+                .split('\'')
+                .nth(1)
+                .and_then(|literal| literal.strip_prefix('b'))
+                .expect("a binary literal")
+                .chars()
+                .map(|character| match character {
+                    '0' => false,
+                    '1' => true,
+                    other => panic!("`{other}` is not a bit"),
+                })
+                .collect();
+            self.assign(net, bits);
+        } else if line == format!("{};", self.pulse) {
+            for line in self.task {
+                self.step(line);
+            }
+        } else if let Some(rest) = line.strip_prefix("if (") {
+            // One comparison, then the block that stops the bench, which
+            // is skipped.
+            let (signal, literal) = rest.split_once(" !== 1'b").expect("a comparison");
+            let (net, bit) = signal
+                .split_once('[')
+                .map_or((signal, None), |(net, bit)| (net, Some(bit)));
+            let port = self
+                .ports
+                .iter()
+                .find(|(other, _)| *other == net)
+                .map(|(_, port)| *port)
+                .expect("the compared net is a port of the design");
+            let signal = match bit {
+                Some(bit) => format!("{port}[{bit}"),
+                None => port.to_owned(),
+            };
+            let expected = literal.strip_suffix(") begin").expect("a block follows");
+            self.replay.compares.push(ReplayCompare {
+                time: self.time,
+                pattern: self.pattern,
+                unload: self.cycle,
+                signal,
+                expected: matches!(expected, "1"),
+            });
+            self.skipping = true;
+        }
+    }
+}
+
+/// Runs the `initial` block of the bench `verilog` as its statements read:
+/// its delays, its assignments and its pulse task, as far as its clock
+/// edges, its scan enable, its drives and its comparisons go. A signal is
+/// named as the STIL document names it.
+fn replay(verilog: &str) -> Replay {
+    let trimmed: Vec<&str> = verilog.lines().map(str::trim).collect();
+    let ports: Vec<(&str, &str)> = trimmed
+        .iter()
+        .filter_map(|line| {
+            let line = line.strip_prefix('.')?;
+            let line = line.strip_suffix(',').unwrap_or(line);
+            let (port, net) = line.split_once('(')?;
+            Some((net.trim_end_matches(')'), port))
+        })
+        .collect();
+    let drives: Vec<(&str, &str)> = trimmed
+        .iter()
+        .filter_map(|line| {
+            let line = line.strip_prefix("assign ")?;
+            let (wire, drive) = line.split_once(" = ")?;
+            Some((wire, drive.trim_end_matches(';')))
+        })
+        .collect();
+    let net = |port: &str| {
+        ports
+            .iter()
+            .find(|(_, other)| *other == port)
+            .map(|(net, _)| *net)
+            .unwrap_or_else(|| panic!("the bench connects {port}"))
+    };
+    let task = trimmed
+        .iter()
+        .position(|line| line.starts_with("task "))
+        .expect("the bench declares a pulse task");
+    let pulse = trimmed[task]
+        .strip_prefix("task ")
+        .and_then(|rest| rest.split(';').next())
+        .expect("the task is named");
+    let task: Vec<&str> = trimmed[task + 1..]
+        .iter()
+        .take_while(|line| **line != "endtask")
+        .copied()
+        .collect();
+    let initial = trimmed
+        .iter()
+        .position(|line| *line == "initial begin")
+        .expect("the bench has an initial block");
+    let block: Vec<&str> = trimmed[initial + 1..]
+        .iter()
+        .take_while(|line| **line != "endmodule")
+        .copied()
+        .collect();
+    let mut runner = Runner {
+        clock: net("clk"),
+        enable: net(SCAN_EN),
+        scan_in: net(SCAN_IN),
+        ports: &ports,
+        drives: &drives,
+        pulse,
+        task: &task,
+        time: 0,
+        high: false,
+        pattern: 0,
+        cycle: None,
+        skipping: false,
+        values: HashMap::new(),
+        replay: Replay {
+            edges: Vec::new(),
+            compares: Vec::new(),
+            enables: Vec::new(),
+        },
+    };
+    for line in block {
+        runner.step(line);
+    }
+    runner.replay
+}
+
 // --- The fixtures -----------------------------------------------------------
 
 fn input(builder: &mut DesignBuilder, name: &str) -> NetId {
@@ -1080,6 +1378,72 @@ fn palindrome<T: PartialEq>(bits: &[T]) -> bool {
     bits.iter().eq(bits.iter().rev())
 }
 
+/// Two launch-on-shift tests of `weave`, built by [`launch_on_shift`] from
+/// two tests of the [`LaunchOnShiftSimulator`], with one expected output
+/// and one expected response bit masked by hand in each.
+///
+/// Provenance: original construction. Chain 0 is `a b c` and chain 1 is
+/// `d e`. The loaded states and the capture inputs are chosen by hand, and
+/// the pushed-out bits are `1 0` and `0 1`, so that a chain takes 1 and a
+/// chain takes 0 in each. The expected values are the good values the
+/// simulator reports.
+fn shift_tests(design: &Design, stitched: &Stitched) -> Vec<ScanTest> {
+    let netlist = design.netlist();
+    let clock = design.flip_flop(ScanCellId(0)).clock().net;
+    let cells = chains(design, stitched);
+    let chosen = [
+        (
+            vec![vec![true, false, true], vec![true, false]],
+            vec![true, true, false],
+        ),
+        (
+            vec![vec![false, true, false], vec![false, false]],
+            vec![false, false, true],
+        ),
+    ];
+    let pushed = [[Tri::One, Tri::Zero], [Tri::Zero, Tri::One]];
+    let tests: Vec<ShiftPattern> = chosen
+        .into_iter()
+        .zip(pushed)
+        .map(|((state, inputs), pushed)| {
+            ShiftPattern::new(stimulus(netlist, clock, &cells, &state, &inputs))
+                .with_pushed_out(pushed)
+        })
+        .collect();
+    let mut simulator =
+        LaunchOnShiftSimulator::new(design, stitched).expect("the two-frame model describes weave");
+    let reports = simulator
+        .simulate(&tests)
+        .expect("the tests fit the netlist");
+    let mut tests = launch_on_shift(design, stitched, &tests, &reports[0], false)
+        .expect("the batch fits its report");
+    for (index, test) in tests.iter_mut().enumerate() {
+        assert_eq!(test.capture, Capture::LaunchOnShift);
+        assert!(test.outputs.iter().all(|bit| *bit != DontCare));
+        test.outputs[index % OUTPUTS.len()] = DontCare;
+        let (chain, position) = (index % 2, index % test.response[index % 2].len());
+        test.response[chain][position] = DontCare;
+        assert!(
+            test.outputs.iter().any(|bit| *bit != DontCare)
+                && test.response.iter().flatten().any(|bit| *bit != DontCare),
+            "{} still compares something",
+            test.name
+        );
+    }
+    tests
+}
+
+/// The tests of [`weave_tests`] with those of [`shift_tests`] after the
+/// first and at the end: a single capture, a launch on shift, a launch on
+/// capture, a single capture, a launch on capture and a launch on shift.
+fn mixed_tests(design: &Design, stitched: &Stitched) -> Vec<ScanTest> {
+    let shifted = shift_tests(design, stitched);
+    let mut tests = weave_tests(design, stitched);
+    tests.insert(1, shifted[0].clone());
+    tests.push(shifted[1].clone());
+    tests
+}
+
 /// The edges of the clock of the document, split into the shifts and the
 /// captures, with the scan enable at every edge.
 struct Timing {
@@ -1087,9 +1451,10 @@ struct Timing {
     captures: Vec<Vec<Edge>>,
 }
 
-/// Runs `text` and splits its clock edges into shifts, where `scan_en` is
-/// 1, and captures, where it is 0.
-fn timing(text: &str) -> (Document, Vec<Vector>, Vec<Window>, Timing) {
+/// Runs `text` and splits its clock edges into shifts, where `scan_en`
+/// is 1, and captures, where it is 0, without asking that the two
+/// alternate.
+fn decode(text: &str) -> (Document, Vec<Vector>, Vec<Window>, Timing) {
     let document = read(text);
     let vectors = run(&document);
     let windows = windows(&vectors);
@@ -1102,12 +1467,236 @@ fn timing(text: &str) -> (Document, Vec<Vector>, Vec<Window>, Timing) {
         shifts: runs(&edges, &enable, true),
         captures: runs(&edges, &enable, false),
     };
+    (document, vectors, windows, timing)
+}
+
+/// Runs `text` as [`decode`] does, and checks that a shift comes before
+/// and after every capture.
+fn timing(text: &str) -> (Document, Vec<Vector>, Vec<Window>, Timing) {
+    let decoded = decode(text);
     assert_eq!(
-        timing.shifts.len(),
-        timing.captures.len() + 1,
+        decoded.3.shifts.len(),
+        decoded.3.captures.len() + 1,
         "a shift before and after every capture"
     );
-    (document, vectors, windows, timing)
+    decoded
+}
+
+// --- Against the bench ------------------------------------------------------
+
+/// Checks what the document does against what the bench does, pattern by
+/// pattern, and returns the first difference. What the bench can see is
+/// checked: when its scan enable falls, its load edges one by one with the
+/// bits on `scan_in`, its capture edges and their scan enable, the capture
+/// inputs at every edge, the primary outputs it compares, and the scan
+/// responses it compares, cycle by cycle of the shift after each pattern.
+fn against_bench(
+    text: &str,
+    verilog: &str,
+    tests: &[ScanTest],
+    stitched: &Stitched,
+) -> Result<(), String> {
+    let (_, vectors, windows, timing) = decode(text);
+    let bench = replay(verilog);
+    let chains = stitched.chain_map().num_chains();
+    assert_eq!(
+        bench.edges.last().map(|edge| edge.pattern),
+        Some(tests.len() - 1),
+        "the bench replays every pattern"
+    );
+    for (index, test) in tests.iter().enumerate() {
+        let who = format!("pattern {index} ({})", test.name);
+        let edges: Vec<&ReplayEdge> = bench
+            .edges
+            .iter()
+            .filter(|edge| edge.pattern == index)
+            .collect();
+        let load: Vec<&ReplayEdge> = edges
+            .iter()
+            .copied()
+            .take_while(|edge| edge.enable)
+            .collect();
+        let capture: Vec<&ReplayEdge> = edges
+            .iter()
+            .skip(load.len())
+            .copied()
+            .take_while(|edge| !edge.unloading)
+            .collect();
+        let shift = &timing.shifts[index];
+        let run = &timing.captures[index];
+        let (start, bench_start) = (shift[0].time, load[0].time);
+
+        let fall = first_drive_after(&vectors, SCAN_EN, "D", start).map(|at| at - start);
+        let bench_fall = bench
+            .enables
+            .iter()
+            .filter(|(at, value)| !value && *at > bench_start)
+            .map(|(at, _)| at - bench_start)
+            .min();
+        if fall != bench_fall {
+            return Err(format!(
+                "{who}: scan_en falls {}ns after the load begins, the bench {}ns",
+                fall.unwrap_or(-1),
+                bench_fall.unwrap_or(-1)
+            ));
+        }
+        if shift.len() != load.len() {
+            return Err(format!(
+                "{who}: {} load edges, the bench {}",
+                shift.len(),
+                load.len()
+            ));
+        }
+        for (number, (edge, want)) in shift.iter().zip(&load).enumerate() {
+            if edge.time - start != want.time - bench_start {
+                return Err(format!(
+                    "{who}: load edge {number} rises {}ns after the first, the bench {}ns",
+                    edge.time - start,
+                    want.time - bench_start
+                ));
+            }
+            assert_eq!(want.scan_in.len(), chains, "a scan input per chain");
+            for (chain, &bit) in want.scan_in.iter().enumerate() {
+                let signal = format!("{SCAN_IN}[{chain}]");
+                let driven = driven_at(&vectors, &signal, edge.time);
+                if driven != Some(bit) {
+                    return Err(format!(
+                        "{who}: {signal} carries {driven:?} at load edge {number}, the bench {bit}"
+                    ));
+                }
+            }
+        }
+        let (last, bench_last) = (shift.last().unwrap().time, load.last().unwrap().time);
+        if run.len() != capture.len() {
+            return Err(format!(
+                "{who}: {} capture edges, the bench {}",
+                run.len(),
+                capture.len()
+            ));
+        }
+        for (edge, want) in run.iter().zip(&capture) {
+            if driven_at(&vectors, SCAN_EN, edge.time) != Some(want.enable) {
+                return Err(format!(
+                    "{who}: scan_en is {:?} at a capture edge, the bench {}",
+                    driven_at(&vectors, SCAN_EN, edge.time),
+                    want.enable
+                ));
+            }
+        }
+        for pair in 1..run.len() {
+            if run[pair].time - run[pair - 1].time != capture[pair].time - capture[pair - 1].time {
+                return Err(format!(
+                    "{who}: a capture edge rises {}ns after the one before, the bench {}ns",
+                    run[pair].time - run[pair - 1].time,
+                    capture[pair].time - capture[pair - 1].time
+                ));
+            }
+        }
+        // The single capture and the launch on capture settle for a shift
+        // period in the document, which the bench does not; a launch on
+        // shift has no settle, and its capture follows its launch as in
+        // the bench.
+        if test.capture == Capture::LaunchOnShift
+            && run[0].time - last != capture[0].time - bench_last
+        {
+            return Err(format!(
+                "{who}: the capture rises {}ns after the launch, the bench {}ns",
+                run[0].time - last,
+                capture[0].time - bench_last
+            ));
+        }
+        for (edge, want) in shift.iter().chain(run).zip(load.iter().chain(&capture)) {
+            for (port, bit) in &want.ports {
+                if driven_at(&vectors, port, edge.time) != Some(*bit) {
+                    return Err(format!(
+                        "{who}: {port} carries {:?} at {}ns, the bench {bit}",
+                        driven_at(&vectors, port, edge.time),
+                        edge.time
+                    ));
+                }
+            }
+        }
+        let mut seen: Vec<(String, bool)> = windows
+            .iter()
+            .filter(|window| {
+                OUTPUTS.contains(&window.signal.as_str())
+                    && window.open > last
+                    && window.close <= run.last().unwrap().time
+            })
+            .map(|window| (window.signal.clone(), window.value))
+            .collect();
+        let mut wanted: Vec<(String, bool)> = bench
+            .compares
+            .iter()
+            .filter(|compare| compare.pattern == index && compare.unload.is_none())
+            .map(|compare| (compare.signal.clone(), compare.expected))
+            .collect();
+        seen.sort();
+        wanted.sort();
+        if seen != wanted {
+            return Err(format!(
+                "{who}: the outputs compared are {seen:?}, the bench {wanted:?}"
+            ));
+        }
+        let unload = &timing.shifts[index + 1];
+        for (cycle, edge) in unload.iter().enumerate() {
+            for chain in 0..chains {
+                let signal = format!("{SCAN_OUT}[{chain}]");
+                let seen: Vec<bool> = windows
+                    .iter()
+                    .filter(|window| window.signal == signal && window.vector == edge.vector)
+                    .map(|window| window.value)
+                    .collect();
+                let wanted: Vec<bool> = bench
+                    .compares
+                    .iter()
+                    .filter(|compare| {
+                        compare.pattern == index
+                            && compare.unload == Some(cycle)
+                            && compare.signal == signal
+                    })
+                    .map(|compare| compare.expected)
+                    .collect();
+                if seen != wanted {
+                    return Err(format!(
+                        "{who}: {signal} compares {seen:?} at unload cycle {cycle}, the bench {wanted:?}"
+                    ));
+                }
+            }
+        }
+    }
+    let unload: Vec<usize> = timing.shifts[1..]
+        .iter()
+        .flatten()
+        .map(|edge| edge.vector)
+        .collect();
+    if windows
+        .iter()
+        .any(|window| window.signal.starts_with(SCAN_OUT) && !unload.contains(&window.vector))
+    {
+        return Err("a scan response is compared outside an unload".to_owned());
+    }
+    Ok(())
+}
+
+/// Returns `text` with the launch of the pattern called `name` moved
+/// before the load cycle that precedes it, so that its scan enable falls a
+/// shift cycle early.
+fn launch_a_cycle_early(text: &str, name: &str) -> String {
+    let header = format!("Pattern \"{name}\" {{\n");
+    let start = text.find(&header).expect("the pattern has a block") + header.len();
+    let end = start + text[start..].find("\n}\n").expect("the block ends");
+    let mut calls: Vec<&str> = text[start..end].split("  Call \"").collect();
+    let launch = calls
+        .iter()
+        .position(|call| call.starts_with("shift_launch\""))
+        .expect("the pattern launches on shift");
+    calls.swap(launch - 1, launch);
+    let mut early = String::with_capacity(text.len());
+    early.push_str(&text[..start]);
+    early.push_str(&calls.join("  Call \""));
+    early.push_str(&text[end..]);
+    early
 }
 
 // --- The tests --------------------------------------------------------------
@@ -1246,7 +1835,15 @@ fn the_document_holds_the_blocks_of_the_subset_in_order() {
 fn the_reader_recovers_every_pattern_from_the_document() {
     let design = weave();
     let stitched = stitch(&design, 2);
-    let tests = weave_tests(&design, &stitched);
+    let tests = mixed_tests(&design, &stitched);
+    assert_eq!(tests.len(), 6);
+    assert_eq!(
+        tests
+            .iter()
+            .filter(|t| t.capture == Capture::LaunchOnShift)
+            .count(),
+        2
+    );
     for chain in 0..2 {
         assert!(
             tests.iter().any(|t| !palindrome(&t.load[chain])),
@@ -1266,19 +1863,23 @@ fn the_reader_recovers_every_pattern_from_the_document() {
     let lengths: Vec<usize> = map.chains().iter().map(|chain| chain.length()).collect();
     assert_eq!(lengths, [3, 2]);
 
-    // P + 1 shifts of M cycles, and a capture of the right number of
-    // edges after each load but the last.
+    // P + 1 shifts of M cycles, one cycle more where the pattern loads a
+    // launch on shift, and a capture of the right number of edges after
+    // each load but the last.
     assert_eq!(timing.shifts.len(), tests.len() + 1);
     assert_eq!(timing.captures.len(), tests.len());
-    assert!(timing.shifts.iter().all(|run| run.len() == shifts));
+    for (index, run) in timing.shifts.iter().enumerate() {
+        let on_shift = tests
+            .get(index)
+            .is_some_and(|t| t.capture == Capture::LaunchOnShift);
+        assert_eq!(run.len(), shifts + usize::from(on_shift), "shift {index}");
+    }
     for (run, test) in timing.captures.iter().zip(&tests) {
         assert_eq!(
             run.len(),
             match test.capture {
-                Capture::Single => 1,
+                Capture::Single | Capture::LaunchOnShift => 1,
                 Capture::LaunchOnCapture => 2,
-                // `Stil::new` refuses it.
-                Capture::LaunchOnShift => unreachable!("a launch on shift was written"),
             },
             "the capture of {}",
             test.name
@@ -1381,6 +1982,11 @@ fn the_reader_recovers_every_pattern_from_the_document() {
 
     // The captures: the inputs at every functional edge, the outputs
     // sampled between the load and the capture edge, and nowhere else.
+    let at_speed = document
+        .tables
+        .iter()
+        .find(|table| table.name == "dft_at_speed")
+        .expect("the at-speed table");
     for (index, (run, test)) in timing.captures.iter().zip(&tests).enumerate() {
         let (launch, capture) = (run[0], run[run.len() - 1]);
         let last_shift = timing.shifts[index].last().unwrap().time;
@@ -1444,7 +2050,7 @@ fn the_reader_recovers_every_pattern_from_the_document() {
                 );
             }
             Capture::LaunchOnCapture => {
-                assert_eq!(capture.time - launch.time, document.tables[1].period);
+                assert_eq!(capture.time - launch.time, at_speed.period);
                 assert!(
                     capture.time - launch.time < document.tables[0].period,
                     "at speed"
@@ -1464,8 +2070,30 @@ fn the_reader_recovers_every_pattern_from_the_document() {
                     );
                 }
             }
-            // `Stil::new` refuses it.
-            Capture::LaunchOnShift => unreachable!("a launch on shift was written"),
+            Capture::LaunchOnShift => {
+                let launch = timing.shifts[index].last().unwrap();
+                // The launch edge is the last load edge, and the capture
+                // follows it at speed, as under launch on capture.
+                assert_eq!(capture.time - launch.time, at_speed.period);
+                assert!(
+                    capture.time - launch.time < document.tables[0].period,
+                    "at speed"
+                );
+                assert!(
+                    compared
+                        .iter()
+                        .all(|w| w.open > launch.time && w.close <= capture.time),
+                    "sampled after the launch and before the capture"
+                );
+                assert_eq!(vectors[launch.vector].table, "dft_shift_launch");
+                assert_eq!(vectors[capture.vector].table, "dft_at_speed");
+                for signal in INPUTS {
+                    assert_eq!(
+                        driven_at(&vectors, signal, launch.time),
+                        driven_at(&vectors, signal, capture.time)
+                    );
+                }
+            }
         }
     }
     for window in &windows {
@@ -1657,8 +2285,8 @@ fn the_decoded_stimuli_detect_the_faults_of_the_originals() {
                     &report.captured,
                 )
             }
-            // `Stil::new` refuses it.
-            Capture::LaunchOnShift => unreachable!("a launch on shift was written"),
+            // `weave_tests` captures once or launches on capture.
+            Capture::LaunchOnShift => unreachable!("a launch on shift among the tests"),
         };
         let last_shift = timing.shifts[index].last().unwrap().time;
         let capture = timing.captures[index].last().unwrap().time;
@@ -1690,7 +2318,7 @@ fn the_decoded_stimuli_detect_the_faults_of_the_originals() {
                 let good = match test.capture {
                     Capture::Single => good_state[outputs + cell.index()].lane(lane),
                     Capture::LaunchOnCapture => good_state[cell.index()].lane(lane),
-                    Capture::LaunchOnShift => unreachable!("a launch on shift was written"),
+                    Capture::LaunchOnShift => unreachable!("a launch on shift among the tests"),
                 };
                 match (test.response[chain][position].known(), window) {
                     (Some(value), Some(window)) => {
@@ -1828,39 +2456,316 @@ fn duplicate_pattern_names_are_refused() {
     );
 }
 
-/// A launch on shift ends its load in a scan-enabled launch edge, which
-/// no procedure of this subset gives, and pushed-out bits belong to a
-/// launch on shift alone.
+/// A launch on shift is written as the bench replays it: the load of
+/// `M + 1` edges, with the pushed-out bit at edge `M - L` and the bit of
+/// position `p` at edge `M - p`; the launch edge 10ns after the shift edge
+/// before it with `scan_en` at 1, the pulse and `scan_en` ending 2ns
+/// later; the outputs compared around the sample of the bench and before
+/// the capture; and the capture 4ns after the launch as the one
+/// functional edge. The document captures once and launches on capture
+/// too, and every pattern is held to the bench.
 #[test]
-fn a_launch_on_shift_is_refused() {
+fn a_launch_on_shift_is_written_as_the_bench_replays_it() {
     let design = weave();
     let stitched = stitch(&design, 2);
-    let good = weave_tests(&design, &stitched);
-    let mut shifted = good[1].clone();
-    shifted.capture = Capture::LaunchOnShift;
-    shifted.pushed_out = vec![false, true];
-    let refused = StilError::LaunchOnShift {
-        pattern: 0,
-        name: "launch on capture 1".to_owned(),
+    let tests = mixed_tests(&design, &stitched);
+    let text = Stil::new(&stitched, tests.clone())
+        .expect("the tests fit")
+        .stil();
+    let verilog = Testbench::new(&stitched, tests.clone())
+        .expect("the tests fit")
+        .verilog();
+    let (document, vectors, windows, timing) = timing(&text);
+    let map = stitched.chain_map();
+    let (shifts, chains) = (map.shift_cycles(), map.num_chains());
+    let lengths: Vec<usize> = map.chains().iter().map(|chain| chain.length()).collect();
+    assert_eq!((shifts, chains), (3, 2));
+    assert_eq!(lengths, [3, 2], "chains of unequal length");
+
+    // The table and the procedure of the launch edge.
+    let tables: Vec<&str> = document.tables.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(tables, ["dft_shift", "dft_shift_launch", "dft_at_speed"]);
+    let procedures: Vec<&str> = document
+        .procedures
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect();
+    assert_eq!(
+        procedures,
+        ["load_unload", "capture", "launch_capture", "shift_launch"]
+    );
+    let table = &document.tables[1];
+    assert_eq!(table.period, 9);
+    let events = |signal: &str, selector: char| {
+        document
+            .waveforms(&table.name, signal)
+            .iter()
+            .find(|waveform| waveform.selector == selector)
+            .expect("a waveform")
+            .events
+            .clone()
     };
     assert_eq!(
-        Stil::new(&stitched, vec![shifted.clone()]).unwrap_err(),
-        refused
+        events("clk", 'P'),
+        [
+            (0, "D".to_owned()),
+            (5, "U".to_owned()),
+            (7, "D".to_owned())
+        ]
     );
     assert_eq!(
-        refused.to_string(),
-        "pattern 0 (launch on capture 1) is a launch on shift, which this STIL subset does not write"
+        events(SCAN_EN, '1'),
+        [(0, "U".to_owned()), (7, "D".to_owned())]
     );
-    // Before its dimensions are looked at, and after a pattern that passes.
-    shifted.load[0].pop();
+    assert_eq!(events("y", 'H'), [(7, "h".to_owned()), (8, "X".to_owned())]);
     assert_eq!(
-        Stil::new(&stitched, vec![good[2].clone(), shifted]).unwrap_err(),
-        StilError::LaunchOnShift {
-            pattern: 1,
-            name: "launch on capture 1".to_owned(),
+        events("io", 'L'),
+        [(7, "l".to_owned()), (8, "X".to_owned())]
+    );
+    assert_eq!(events("io", '1'), [(0, "U".to_owned())]);
+    assert_eq!(events("scan_in[0]", '1'), [(0, "U".to_owned())]);
+
+    // Every pattern replays as the bench replays it, the launches on
+    // shift among the others: their loads, their inputs at every edge,
+    // their compared outputs, and the response of each in the shift after.
+    against_bench(&text, &verilog, &tests, &stitched).expect("the document is the bench's");
+
+    let bench = replay(&verilog);
+    let shifted: Vec<usize> = tests
+        .iter()
+        .enumerate()
+        .filter(|(_, test)| test.capture == Capture::LaunchOnShift)
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(shifted, [1, 5]);
+    for index in shifted {
+        let test = &tests[index];
+        let who = &test.name;
+        assert_eq!(
+            test.pushed_out.iter().filter(|bit| **bit).count(),
+            1,
+            "{who}: a chain pushes out 1 and a chain 0"
+        );
+        assert!(test.outputs.contains(&DontCare));
+        let run = &timing.shifts[index];
+        assert_eq!(run.len(), shifts + 1, "{who}: M + 1 load edges");
+        for (chain, &length) in lengths.iter().enumerate() {
+            let signal = format!("{SCAN_IN}[{chain}]");
+            for edge in &run[..shifts - length] {
+                assert_eq!(
+                    driven_at(&vectors, &signal, edge.time),
+                    Some(false),
+                    "{who}: {signal} is padding before edge M - L"
+                );
+            }
+            assert_eq!(
+                driven_at(&vectors, &signal, run[shifts - length].time),
+                Some(test.pushed_out[chain]),
+                "{who}: {signal} takes its pushed-out bit at edge M - L"
+            );
+            for position in 0..length {
+                assert_eq!(
+                    driven_at(&vectors, &signal, run[shifts - position].time),
+                    Some(test.load[chain][position]),
+                    "{who}: {signal} takes position {position} at edge M - p"
+                );
+            }
         }
+        let launch = run.last().unwrap();
+        assert_eq!(
+            launch.time - run[run.len() - 2].time,
+            10,
+            "{who}: the launch rises 10ns after the shift edge before it"
+        );
+        assert_eq!(vectors[launch.vector].table, "dft_shift_launch");
+        assert_eq!(
+            driven_at(&vectors, SCAN_EN, launch.time),
+            Some(true),
+            "{who}: scan_en is 1 at the launch"
+        );
+        assert_eq!(
+            first_drive_after(&vectors, "clk", "D", launch.time),
+            Some(launch.time + 2),
+            "{who}: the launch pulse ends 2ns after the launch"
+        );
+        assert_eq!(
+            first_drive_after(&vectors, SCAN_EN, "D", launch.time),
+            Some(launch.time + 2),
+            "{who}: scan_en falls 2ns after the launch"
+        );
+        assert!(
+            !windows
+                .iter()
+                .any(|window| window.signal.starts_with(SCAN_OUT)
+                    && window.vector == launch.vector),
+            "{who}: nothing is compared on scan_out at the launch"
+        );
+
+        // The bench samples the outputs 3ns after its launch edge and
+        // captures 4ns after it.
+        let bench_launch = bench
+            .edges
+            .iter()
+            .rfind(|edge| edge.pattern == index && edge.enable && !edge.unloading)
+            .unwrap()
+            .time;
+        let samples: Vec<i64> = bench
+            .compares
+            .iter()
+            .filter(|compare| compare.pattern == index && compare.unload.is_none())
+            .map(|compare| compare.time - bench_launch)
+            .collect();
+        assert!(
+            !samples.is_empty() && samples.iter().all(|&sample| sample == 3),
+            "{who}: the bench samples at launch + 3: {samples:?}"
+        );
+        let bench_capture = bench
+            .edges
+            .iter()
+            .find(|edge| edge.pattern == index && !edge.enable)
+            .unwrap();
+        assert_eq!(bench_capture.time - bench_launch, 4);
+
+        // The next rising edge is the one functional capture, 4ns after
+        // the launch, with scan_en at 0.
+        assert_eq!(
+            timing.captures[index].len(),
+            1,
+            "{who}: one functional edge"
+        );
+        let capture = timing.captures[index][0];
+        assert_eq!(capture.time - launch.time, 4, "{who}: at speed");
+        assert_eq!(vectors[capture.vector].table, "dft_at_speed");
+        assert_eq!(
+            driven_at(&vectors, SCAN_EN, capture.time),
+            Some(false),
+            "{who}: scan_en is 0 at the capture"
+        );
+        let all = edges(&vectors, "clk");
+        let at = all
+            .iter()
+            .position(|edge| edge.time == launch.time)
+            .unwrap();
+        assert_eq!(
+            all[at + 1].time,
+            capture.time,
+            "{who}: no edge between the launch and the capture"
+        );
+
+        // The compare window holds the sample of the bench and ends
+        // before or at the capture.
+        let compared: Vec<&Window> = windows
+            .iter()
+            .filter(|window| {
+                OUTPUTS.contains(&window.signal.as_str()) && window.vector == launch.vector
+            })
+            .collect();
+        assert_eq!(compared.len(), samples.len(), "{who}: a window per sample");
+        for window in &compared {
+            assert!(
+                window.open <= launch.time + 3
+                    && launch.time + 3 <= window.close
+                    && window.close <= capture.time,
+                "{who}: {window:?}"
+            );
+        }
+        for signal in INPUTS {
+            assert_eq!(
+                driven_at(&vectors, signal, launch.time),
+                driven_at(&vectors, signal, capture.time),
+                "{who}: {signal} is held over both frames"
+            );
+        }
+    }
+}
+
+/// The comparison with the bench finds a launch whose scan enable falls
+/// one shift cycle early.
+#[test]
+fn a_launch_whose_scan_enable_falls_a_shift_cycle_early_differs_from_the_bench() {
+    let design = weave();
+    let stitched = stitch(&design, 2);
+    let tests = mixed_tests(&design, &stitched);
+    let text = Stil::new(&stitched, tests.clone())
+        .expect("the tests fit")
+        .stil();
+    let verilog = Testbench::new(&stitched, tests.clone())
+        .expect("the tests fit")
+        .verilog();
+    against_bench(&text, &verilog, &tests, &stitched).expect("the document is the bench's");
+
+    let index = tests
+        .iter()
+        .position(|test| test.capture == Capture::LaunchOnShift)
+        .unwrap();
+    let early = launch_a_cycle_early(&text, &tests[index].name);
+    assert_ne!(early, text);
+    let (_, good, _, good_timing) = timing(&text);
+    let (_, vectors, _, timing) = decode(&early);
+    let (start, early_start) = (
+        good_timing.shifts[index][0].time,
+        timing.shifts[index][0].time,
     );
-    let mut stray = good[0].clone();
+    assert_eq!(start, early_start);
+    let fell = first_drive_after(&good, SCAN_EN, "D", start).unwrap() - start;
+    let falls = first_drive_after(&vectors, SCAN_EN, "D", start).unwrap() - start;
+    assert_eq!(
+        fell - falls,
+        10,
+        "the scan enable falls one shift cycle early"
+    );
+    let difference = against_bench(&early, &verilog, &tests, &stitched)
+        .expect_err("the bench tells the difference");
+    assert_eq!(
+        difference,
+        format!(
+            "pattern {index} ({}): scan_en falls {falls}ns after the load begins, the bench {fell}ns",
+            tests[index].name
+        )
+    );
+}
+
+/// The `pushed_out` of a launch on shift has one bit per chain, as the
+/// bench requires, and belongs to a launch on shift alone.
+#[test]
+fn a_launch_on_shift_with_a_wrong_pushed_out_count_is_refused() {
+    let design = weave();
+    let stitched = stitch(&design, 2);
+    let good = shift_tests(&design, &stitched);
+    for found in [0, 1, 3] {
+        let mut test = good[0].clone();
+        test.pushed_out = vec![false; found];
+        let expected = PatternError::PushedOutCount {
+            pattern: 0,
+            name: good[0].name.clone(),
+            expected: 2,
+            found,
+        };
+        let error = Stil::new(&stitched, vec![test.clone()]).expect_err("refused");
+        assert_eq!(error, StilError::Pattern(expected.clone()));
+        assert_eq!(
+            std::error::Error::source(&error).map(|e| e.to_string()),
+            Some(expected.to_string())
+        );
+        assert_eq!(
+            Testbench::new(&stitched, vec![test]).unwrap_err(),
+            expected,
+            "the bench refuses it the same way"
+        );
+    }
+    // The second pattern is checked after the first.
+    let mut second = good[1].clone();
+    second.pushed_out.pop();
+    assert_eq!(
+        Stil::new(&stitched, vec![good[0].clone(), second]).unwrap_err(),
+        StilError::Pattern(PatternError::PushedOutCount {
+            pattern: 1,
+            name: good[1].name.clone(),
+            expected: 2,
+            found: 1,
+        })
+    );
+    let mut stray = weave_tests(&design, &stitched).remove(0);
     stray.pushed_out = vec![false, false];
     assert_eq!(
         Stil::new(&stitched, vec![stray]).unwrap_err(),
@@ -1871,6 +2776,31 @@ fn a_launch_on_shift_is_refused() {
             found: 2,
         })
     );
+    // A pattern the Verilog bench takes is one the document takes.
+    let tests = mixed_tests(&design, &stitched);
+    assert!(Testbench::new(&stitched, tests.clone()).is_ok());
+    assert_eq!(
+        Stil::new(&stitched, tests.clone()).unwrap().patterns(),
+        &tests[..]
+    );
+}
+
+/// The bytes of a batch with no launch on shift are those captured on the
+/// build base, and the launch on shift adds its table and procedure alone.
+#[test]
+fn stuck_at_and_launch_on_capture_patterns_keep_their_bytes() {
+    let design = weave();
+    let stitched = stitch(&design, 2);
+    let tests = weave_tests(&design, &stitched);
+    assert!(tests
+        .iter()
+        .all(|test| test.capture != Capture::LaunchOnShift));
+    let text = Stil::new(&stitched, tests).expect("the tests fit").stil();
+    assert_eq!(
+        text,
+        include_str!("fixtures/stuck_at_and_launch_on_capture.stil")
+    );
+    assert!(!text.contains("shift_launch"), "{text}");
 }
 
 #[test]

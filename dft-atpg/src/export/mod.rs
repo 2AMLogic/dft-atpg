@@ -91,8 +91,8 @@
 //! launch edge and by every edge of the shift, where the scan path alone
 //! is read.
 //!
-//! [`Stil`] writes no launch-on-shift test: it returns
-//! [`StilError::LaunchOnShift`] for one.
+//! [`Stil`] writes the same test: the load ends in the launch edge and
+//! the capture follows 4ns later, as its module documentation times.
 //!
 //! # Unequal chain lengths
 //!

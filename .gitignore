@@ -18,6 +18,8 @@ __pycache__/
 *.spef
 *.sdf
 *.stil
+# ... save the STIL a test holds the writer to, which is a fixture
+!dft-atpg/tests/fixtures/*.stil
 *.osdi
 *.so
 *.dylib
