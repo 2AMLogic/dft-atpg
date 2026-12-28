@@ -66,7 +66,11 @@ from the failing responses of an at-speed test
 ([`dft-atpg/src/diagnosis/transition.rs`](dft-atpg/src/diagnosis/transition.rs)):
 every transition fault class is simulated over the two frames of each
 test, launch on capture or on shift, against the failures a tester saw and
-ranked. Slack weighting has no issue yet.
+ranked. #128 orders the launch-on-capture targets by setup slack, from
+`chronos` guidance or per site and edge, and reports slack-weighted
+transition coverage
+([`dft-atpg/src/atpg/slack.rs`](dft-atpg/src/atpg/slack.rs)). Launch on
+shift has no flow yet, so no slack weighting either.
 
 ## Now
 
@@ -116,7 +120,8 @@ Then milestone 2 (#2), stuck-at ATPG:
     #72 (launch-on-shift simulation), #106 (launch-on-shift test
     generation), #113 (launch-on-shift testbench export), #114
     (transition fault collapsing) and #118 (launch on shift in the STIL
-    writer): optional `chronos` slack-weighted small-delay prioritisation.
+    writer): slack weighting of launch on shift, which needs a
+    launch-on-shift flow first.
   - Milestone 5's IEEE 1450 STIL export, parallel-load scan testbenches, the
     `iapyx` oracle run, and the rest of the fault dictionary / backtrace
     diagnosis: #69 ranks stuck-at classes from a failure log, #119 ranks

@@ -50,6 +50,17 @@
 //! aborted representative leaves its whole class aborted, where the
 //! uncollapsed run might still have found a test for another member.
 //!
+//! # Slack
+//!
+//! [`TransitionFlow::slack`] supplies setup slack for the fault sites. The
+//! targets are then taken by ascending class slack, ties by raw fault
+//! order and unannotated classes last, and the run also produces a
+//! [`SlackReport`]; [`SlackTable`] says what a slack is and how it is
+//! weighed. Budgets are per target, so the order changes which fault is
+//! asked first, and with it fault dropping, cube merging and the patterns,
+//! but gives no fault more budget. Reverse-order compaction may reorder
+//! what the targets produced. Without slack the flow is as described above.
+//!
 //! ```
 //! use dft_atpg::atpg::TransitionFlow;
 //! use dft_atpg::fault::{GateKind, NetlistBuilder};
@@ -77,7 +88,10 @@ use std::slice;
 
 use super::compaction::{compact_transitions, Cubes, Fill};
 use super::report::{line, percentage};
-use super::{Aborted, Atpg, Counters, Outcome, Statistics, TwoFrame};
+use super::slack::tighter;
+use super::{
+    Aborted, Atpg, Counters, Outcome, SlackReport, SlackTable, SlackWeighting, Statistics, TwoFrame,
+};
 use crate::fault::{transition_faults, CollapsedTransitionFaults, Netlist, TransitionFault};
 use crate::podem;
 use crate::sat;
@@ -189,6 +203,7 @@ pub struct TransitionFlow<'a> {
     fill: Fill,
     compaction: bool,
     collapse: bool,
+    slack: Option<(SlackTable<'a>, SlackWeighting)>,
 }
 
 impl<'a> TransitionFlow<'a> {
@@ -200,6 +215,7 @@ impl<'a> TransitionFlow<'a> {
             fill: Fill::DEFAULT,
             compaction: true,
             collapse: true,
+            slack: None,
         }
     }
 
@@ -240,6 +256,22 @@ impl<'a> TransitionFlow<'a> {
         self
     }
 
+    /// Orders the targets by the slack in `table` and reports what
+    /// `weighting` makes of it in
+    /// [`TransitionTestSet::slack_report`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `table` was made for a different netlist.
+    pub fn slack(mut self, table: SlackTable<'a>, weighting: SlackWeighting) -> Self {
+        assert!(
+            table.netlist() == self.atpg.netlist(),
+            "the slack table is for another netlist"
+        );
+        self.slack = Some((table, weighting));
+        self
+    }
+
     /// Generates, drops, compacts and reports.
     pub fn run(mut self) -> TransitionTestSet {
         let netlist = self.atpg.netlist();
@@ -256,11 +288,18 @@ impl<'a> TransitionFlow<'a> {
                 fault
             }
         };
-        let targets: Vec<TransitionFault> = if collapse {
+        let mut targets: Vec<TransitionFault> = if collapse {
             classes.representatives().to_vec()
         } else {
             faults.clone()
         };
+        let slacks = self
+            .slack
+            .map(|(table, weighting)| (table.class_slacks(&classes), weighting));
+        if let Some((slacks, _)) = &slacks {
+            // Stable, so ties stay in raw fault order.
+            targets.sort_by(|a, b| tighter(slacks[a.index(num_nets)], slacks[b.index(num_nets)]));
+        }
         let mut simulator = TransitionSimulator::with_faults(netlist, targets.iter().copied());
         // What the generator concluded, for a target it was asked about,
         // at the target's position among `faults`.
@@ -324,7 +363,11 @@ impl<'a> TransitionFlow<'a> {
             })
             .collect();
         let summary = TransitionSummary::new(&classes, &statuses, patterns.len());
+        let slack_report = slacks.map(|(slacks, weighting)| {
+            SlackReport::new(netlist, &classes, &statuses, &slacks, weighting)
+        });
         TransitionTestSet {
+            slack_report,
             faults,
             classes,
             patterns,
@@ -348,6 +391,7 @@ pub struct TransitionTestSet {
     statuses: Vec<TransitionStatus>,
     summary: TransitionSummary,
     counters: Counters,
+    slack_report: Option<SlackReport>,
 }
 
 impl TransitionTestSet {
@@ -379,6 +423,12 @@ impl TransitionTestSet {
     /// Returns the counts of the report.
     pub fn summary(&self) -> TransitionSummary {
         self.summary
+    }
+
+    /// Returns the slack-aware report, if the run was given slack with
+    /// [`TransitionFlow::slack`].
+    pub fn slack_report(&self) -> Option<&SlackReport> {
+        self.slack_report.as_ref()
     }
 
     /// Returns the counters of the run.
