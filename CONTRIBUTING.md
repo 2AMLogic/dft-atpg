@@ -77,7 +77,7 @@ the scan equivalence proofs when `formal-lec` is missing. Set
 
 On Ubuntu 24.04 x86-64, run the following from the repository root to use
 the same binaries as CI. The first setup script needs `curl`, `sha256sum`
-and `dpkg-deb`, the second `git` and `cargo`. Yosys also needs the
+and `dpkg-deb`, the second `git`, `cargo` and `flock`. Yosys also needs the
 `libtcl8.6` runtime.
 
 ```bash

@@ -22,6 +22,16 @@ pub fn available_probing(binary: &str, probe: &str) -> bool {
             true
         }
         Err(error) if error.kind() == ErrorKind::NotFound => {
+            // A missing shebang interpreter or dynamic loader also yields ENOENT.
+            if let Some(path) = std::env::var_os("PATH") {
+                let name = format!("{binary}{}", std::env::consts::EXE_SUFFIX);
+                if let Some(candidate) = std::env::split_paths(&path)
+                    .map(|dir| dir.join(&name))
+                    .find(|file| file.symlink_metadata().is_ok())
+                {
+                    panic!("cannot run `{binary}` at {}: {error}", candidate.display());
+                }
+            }
             assert!(
                 std::env::var_os("DFT_ATPG_REQUIRE_ORACLES").is_none(),
                 "required oracle `{binary}` is not on PATH (DFT_ATPG_REQUIRE_ORACLES is set)"

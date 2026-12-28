@@ -1,4 +1,4 @@
-"""Check the real oracle tests with one executable missing at a time."""
+"""Check how the real oracle tests handle missing and unlaunchable tools."""
 
 import json
 import os
@@ -71,6 +71,15 @@ def check_probe(binary, test, tools, missing):
         del env["DFT_ATPG_REQUIRE_ORACLES"]
         subprocess.check_output(command, env=env, stderr=subprocess.STDOUT)
         print(f"{test} without {missing} failed in strict mode and passed locally")
+
+        # exec also reports ENOENT for a present script with a missing interpreter.
+        broken = Path(directory, missing)
+        broken.write_text(f"#!{directory}/missing-interpreter\n")
+        broken.chmod(0o755)
+        result = subprocess.run(command, env=env, capture_output=True, text=True)
+        if result.returncode == 0 or f"cannot run `{missing}`" not in result.stdout:
+            raise SystemExit(f"{test} accepted or misdiagnosed {broken}\n{result.stdout}{result.stderr}")
+        print(f"{test} failed locally for {missing} with a missing interpreter")
 
 
 if __name__ == "__main__":
