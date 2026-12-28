@@ -1,83 +1,9 @@
 //! Setup slack for transition fault sites: the order it puts the targets of
 //! a [`TransitionFlow`](super::TransitionFlow) in and the coverage it
-//! weighs.
-//!
-//! This weighs transition fault coverage. It does not make a test propagate
-//! a fault through the longest path, so it says nothing about the small
-//! delay defects a test would detect.
+//! weighs. [`SlackTable`] documents the input and [`SlackWeighting`] the
+//! weight.
 //!
 //! Provenance: original construction.
-//!
-//! # Slack
-//!
-//! Slack follows [`chronos`](https://github.com/2AMLogic/chronos): setup
-//! slack in picoseconds, negative where the check fails, and `null` where
-//! the analysis states none, which is never zero. A [`SlackTable`] holds
-//! one optional value per transition fault, that is per site and edge. A
-//! value annotated twice keeps the lesser, so the order of annotations does
-//! not matter.
-//!
-//! The faults of one equivalence class of
-//! [`CollapsedTransitionFaults`](crate::fault::CollapsedTransitionFaults)
-//! have the same tests, so a class has one slack: the minimum over its
-//! annotated members. A class with none is unannotated. Every fault of a
-//! class takes the class slack in the report.
-//!
-//! # The `chronos` guidance JSON
-//!
-//! [`SlackTable::from_chronos_guidance`] reads `nets[].net_name` and
-//! `nets[].worst_setup_slack_ps` of the timing guidance `chronos` writes
-//! (`chronos-harness/src/guidance.rs`) and ignores the other members. The
-//! value is the least setup slack over the paths through the net, so it is
-//! applied to both edges of the net's stem and of every sink pin that reads
-//! the net. For one branch of a fanout that may be pessimistic: `chronos`
-//! publishes no slack per sink pin. Finer values go in with
-//! [`SlackTable::set`].
-//!
-//! A `null` slack leaves the net unannotated. So does absence from the
-//! list: `chronos` can truncate it (`summary.nets_truncated`), and a net it
-//! left out is not known to have slack to spare. A name the netlist does
-//! not have is an error, so a list that holds nets outside the netlist,
-//! such as those of a clock tree, has to be filtered first.
-//!
-//! # The weight
-//!
-//! [`SlackWeighting`] takes a critical threshold and a horizon `H > 0`,
-//! both in picoseconds. A fault is **critical** when its slack is at most
-//! the threshold. Its weight is
-//!
-//! ```text
-//! w = min(1, max(0, 1 - slack / H))
-//! ```
-//!
-//! which is 1 at a slack of zero or less, falls linearly and is 0 from `H`
-//! on. An unannotated fault weighs 0 and is not critical. The weighted
-//! coverage is `100 × Σw(detected) / Σw(all faults)` over the uncollapsed
-//! universe, untestable and aborted faults in the denominator. When every
-//! weight is 0 it has no value and the JSON says `null`.
-//!
-//! ```
-//! use dft_atpg::atpg::{SlackTable, SlackWeighting, TransitionFlow};
-//! use dft_atpg::fault::{GateKind, NetlistBuilder};
-//!
-//! let mut builder = NetlistBuilder::new();
-//! let (q, d) = (builder.net("q"), builder.net("d"));
-//! builder.add_gate(GateKind::Not, d, &[q]);
-//! builder.add_scan_cell(q, d);
-//! let netlist = builder.build()?;
-//!
-//! let slacks = SlackTable::from_chronos_guidance(
-//!     &netlist,
-//!     r#"{"nets": [{"net_name": "d", "worst_setup_slack_ps": -5.0}]}"#,
-//! )?;
-//! let weighting = SlackWeighting::new(0.0, 100.0)?;
-//! let test_set = TransitionFlow::new(&netlist).slack(slacks, weighting).run();
-//! let report = test_set.slack_report().unwrap();
-//! assert_eq!(report.critical_faults(), 8);
-//! assert_eq!(report.weighted_coverage_pct(), Some(100.0));
-//! assert!(report.json(10).contains("dft-atpg/transition-slack-coverage/1"));
-//! # Ok::<(), Box<dyn std::error::Error>>(())
-//! ```
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -165,6 +91,65 @@ impl std::error::Error for SlackError {}
 
 /// The setup slack, in picoseconds, of the transition faults of one
 /// [`Netlist`].
+///
+/// This weighs transition fault coverage. It does not make a test propagate
+/// a fault through the longest path, so it says nothing about the small
+/// delay defects a test would detect.
+///
+/// # Slack
+///
+/// Slack follows [`chronos`](https://github.com/2AMLogic/chronos): setup
+/// slack in picoseconds, negative where the check fails, and `null` where
+/// the analysis states none, which is never zero. A [`SlackTable`] holds
+/// one optional value per transition fault, that is per site and edge. A
+/// value annotated twice keeps the lesser, so the order of annotations does
+/// not matter.
+///
+/// The faults of one equivalence class of
+/// [`CollapsedTransitionFaults`](crate::fault::CollapsedTransitionFaults)
+/// have the same tests, so a class has one slack: the minimum over its
+/// annotated members. A class with none is unannotated. Every fault of a
+/// class takes the class slack in the report.
+///
+/// # The `chronos` guidance JSON
+///
+/// [`SlackTable::from_chronos_guidance`] reads `nets[].net_name` and
+/// `nets[].worst_setup_slack_ps` of the timing guidance `chronos` writes
+/// (`chronos-harness/src/guidance.rs`) and ignores the other members. The
+/// value is the least setup slack over the paths through the net, so it is
+/// applied to both edges of the net's stem and of every sink pin that reads
+/// the net. For one branch of a fanout that may be pessimistic: `chronos`
+/// publishes no slack per sink pin. Finer values go in with
+/// [`SlackTable::set`].
+///
+/// A `null` slack leaves the net unannotated. So does absence from the
+/// list: `chronos` can truncate it (`summary.nets_truncated`), and a net it
+/// left out is not known to have slack to spare. A name the netlist does
+/// not have is an error, so a list that holds nets outside the netlist,
+/// such as those of a clock tree, has to be filtered first.
+///
+/// ```
+/// use dft_atpg::atpg::{SlackTable, SlackWeighting, TransitionFlow};
+/// use dft_atpg::fault::{GateKind, NetlistBuilder};
+///
+/// let mut builder = NetlistBuilder::new();
+/// let (q, d) = (builder.net("q"), builder.net("d"));
+/// builder.add_gate(GateKind::Not, d, &[q]);
+/// builder.add_scan_cell(q, d);
+/// let netlist = builder.build()?;
+///
+/// let slacks = SlackTable::from_chronos_guidance(
+///     &netlist,
+///     r#"{"nets": [{"net_name": "d", "worst_setup_slack_ps": -5.0}]}"#,
+/// )?;
+/// let weighting = SlackWeighting::new(0.0, 100.0)?;
+/// let test_set = TransitionFlow::new(&netlist).slack(slacks, weighting).run();
+/// let report = test_set.slack_report().unwrap();
+/// assert_eq!(report.critical_faults(), 8);
+/// assert_eq!(report.weighted_coverage_pct(), Some(100.0));
+/// assert!(report.json(10).contains("dft-atpg/transition-slack-coverage/1"));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlackTable<'a> {
     netlist: &'a Netlist,
@@ -181,8 +166,8 @@ impl<'a> SlackTable<'a> {
         }
     }
 
-    /// Reads the net slacks of `chronos` timing guidance, as the [module
-    /// documentation](self) describes.
+    /// Reads the net slacks of `chronos` timing guidance, as the
+    /// [type documentation](SlackTable) describes.
     ///
     /// # Errors
     ///
@@ -312,8 +297,23 @@ pub(super) fn tighter(a: Option<f64>, b: Option<f64>) -> Ordering {
     }
 }
 
-/// The critical threshold and the horizon of the weight, as the [module
-/// documentation](self) defines them.
+/// The critical threshold and the horizon of the weight.
+///
+/// # The weight
+///
+/// [`SlackWeighting`] takes a critical threshold and a horizon `H > 0`,
+/// both in picoseconds. A fault is **critical** when its slack is at most
+/// the threshold. Its weight is
+///
+/// ```text
+/// w = min(1, max(0, 1 - slack / H))
+/// ```
+///
+/// which is 1 at a slack of zero or less, falls linearly and is 0 from `H`
+/// on. An unannotated fault weighs 0 and is not critical. The weighted
+/// coverage is `100 × Σw(detected) / Σw(all faults)` over the uncollapsed
+/// universe, untestable and aborted faults in the denominator. When every
+/// weight is 0 it has no value and the JSON says `null`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SlackWeighting {
     threshold_ps: f64,
