@@ -6,11 +6,22 @@
 //! topological sort of A. B. Kahn, *Topological sorting of large networks*,
 //! Communications of the ACM 5(11), 1962. Written from scratch for this
 //! crate.
+//!
+//! A library cell instance ([`NetlistBuilder::add_cell_input`],
+//! [`NetlistBuilder::add_expansion_gate`]) is expanded into primitive
+//! gates, which are ordinary gates of the graph. What the expansion
+//! creates is *internal*: an internal net or pin is driven and read like
+//! any other, but it is not a fault site
+//! ([`Netlist::is_fault_site`](Netlist::is_fault_site)). The one
+//! exception is the input pin of the instance, which is the input pin of
+//! a buffer the expansion reads through: a fault there reaches every use
+//! of that pin inside the cell and nothing else.
 
 use std::collections::HashMap;
 use std::fmt;
 
 use super::primitive::GateKind;
+use super::FaultSite;
 
 macro_rules! id_type {
     ($(#[$doc:meta])* $name:ident) => {
@@ -50,7 +61,9 @@ id_type! {
     ///
     /// The input pins of the gates come first, gate by gate and position by
     /// position, then the primary outputs in declaration order, then the
-    /// scan cell data inputs in cell order.
+    /// scan cell data inputs in cell order. The pins a library cell
+    /// expansion reads its internal nets with are pins too, but not fault
+    /// sites; see [`Netlist::is_fault_site`].
     PinId
 }
 
@@ -137,6 +150,37 @@ pub struct Gate<'a> {
     output: NetId,
     inputs: &'a [NetId],
     first_pin: u32,
+}
+
+/// A pin of a library cell instance.
+///
+/// An input pin is the sink pin the cell reads its net through, so a
+/// fault there is [`FaultSite::Pin`] of `site`. An output pin is not a
+/// pin of the graph: the cell drives its net, and the faults on the
+/// output are the stem faults of that net.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellPin<'a> {
+    /// The name of the instance.
+    pub instance: &'a str,
+    /// The name of the pin, as the library spells it.
+    pub pin: &'a str,
+    /// The net the pin is connected to.
+    pub net: NetId,
+    /// The sink pin of an input, or `None` for an output.
+    pub site: Option<PinId>,
+}
+
+impl CellPin<'_> {
+    /// Returns `instance/pin`, as reports name the pin.
+    pub fn name(&self) -> String {
+        format!("{}/{}", self.instance, self.pin)
+    }
+}
+
+impl fmt::Display for CellPin<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.instance, self.pin)
+    }
 }
 
 impl<'a> Gate<'a> {
@@ -329,6 +373,16 @@ pub struct NetlistBuilder {
     scan_cells: Vec<(NetId, NetId)>,
     gates: Vec<GateRecord>,
     gate_inputs: Vec<NetId>,
+    /// Whether each net lies inside a library cell expansion.
+    internal_nets: Vec<bool>,
+    /// Whether each gate lies inside a library cell expansion.
+    internal_gates: Vec<bool>,
+    /// The input pins of the cell instances: the sink pin, the instance,
+    /// the pin and the net it reads.
+    cell_inputs: Vec<(PinId, String, String, NetId)>,
+    /// The output pins of the cell instances: the net driven, the
+    /// instance and the pin.
+    cell_outputs: Vec<(NetId, String, String)>,
 }
 
 /// Returns `index` as the `u32` an identity holds.
@@ -344,12 +398,28 @@ impl NetlistBuilder {
 
     /// Returns the net called `name`, creating it on first mention.
     pub fn net(&mut self, name: &str) -> NetId {
+        self.net_named(name, false)
+    }
+
+    /// Returns the net called `name`, creating it on first mention as a
+    /// net inside a library cell expansion.
+    ///
+    /// An internal net is not a fault site. A net that already exists
+    /// keeps what it is, so a name in use by a design net must not be
+    /// given to an expansion; the caller chooses names the design does
+    /// not use.
+    pub fn internal_net(&mut self, name: &str) -> NetId {
+        self.net_named(name, true)
+    }
+
+    fn net_named(&mut self, name: &str, internal: bool) -> NetId {
         if let Some(&net) = self.net_ids.get(name) {
             return net;
         }
         let net = NetId(id(self.net_names.len()));
         self.net_names.push(name.to_owned());
         self.net_ids.insert(name.to_owned(), net);
+        self.internal_nets.push(internal);
         net
     }
 
@@ -381,6 +451,32 @@ impl NetlistBuilder {
     /// Adds a `kind` gate that drives `output` and reads `inputs`, in the
     /// pin positions documented on [`GateKind`].
     pub fn add_gate(&mut self, kind: GateKind, output: NetId, inputs: &[NetId]) -> GateId {
+        self.add_gate_named(kind, output, inputs, false)
+    }
+
+    /// Adds a gate inside a library cell expansion.
+    ///
+    /// The gate is like any other, but none of its input pins is a fault
+    /// site: a fault inside the expansion is not a fault of the design.
+    /// The output net is a fault site when it is not an
+    /// [`internal_net`](Self::internal_net), which is how the last gate of
+    /// an output's function drives the design net.
+    pub fn add_expansion_gate(
+        &mut self,
+        kind: GateKind,
+        output: NetId,
+        inputs: &[NetId],
+    ) -> GateId {
+        self.add_gate_named(kind, output, inputs, true)
+    }
+
+    fn add_gate_named(
+        &mut self,
+        kind: GateKind,
+        output: NetId,
+        inputs: &[NetId],
+        internal: bool,
+    ) -> GateId {
         self.check(output);
         for &input in inputs {
             self.check(input);
@@ -395,7 +491,39 @@ impl NetlistBuilder {
             first_pin,
             num_inputs,
         });
+        self.internal_gates.push(internal);
         gate
+    }
+
+    /// Adds the input pin `pin` of library cell instance `instance`,
+    /// connected to `net`.
+    ///
+    /// The expansion reads `net` through one buffer it owns, which drives
+    /// the internal net `internal`: every gate of the expansion that
+    /// uses the pin reads `internal`. The buffer's input pin is the cell
+    /// pin, the [`FaultSite::Pin`] a fault on `u1/A` sits at, and the
+    /// method returns it. Its input pin is a fault site although the
+    /// buffer is inside the expansion.
+    pub fn add_cell_input(
+        &mut self,
+        instance: &str,
+        pin: &str,
+        net: NetId,
+        internal: NetId,
+    ) -> PinId {
+        let gate = self.add_expansion_gate(GateKind::Buf, internal, &[net]);
+        let site = PinId(self.gates[gate.index()].first_pin);
+        self.cell_inputs
+            .push((site, instance.to_owned(), pin.to_owned(), net));
+        site
+    }
+
+    /// Records that output pin `pin` of library cell instance `instance`
+    /// is connected to `net`, which the expansion drives.
+    pub fn add_cell_output(&mut self, instance: &str, pin: &str, net: NetId) {
+        self.check(net);
+        self.cell_outputs
+            .push((net, instance.to_owned(), pin.to_owned()));
     }
 
     /// Panics unless `net` is the index of a net this builder has created.
@@ -435,6 +563,10 @@ impl NetlistBuilder {
             scan_cells,
             gates,
             gate_inputs,
+            internal_nets,
+            internal_gates,
+            cell_inputs,
+            cell_outputs,
         } = self;
         let num_nets = net_names.len();
         let name = |net: NetId| net_names[net.index()].clone();
@@ -521,6 +653,23 @@ impl NetlistBuilder {
             drivers.push(driver);
         }
 
+        // The pins of an expansion gate are internal, except the input
+        // pins of the cell instances, which read through an expansion
+        // buffer. The records are kept by pin and by net for lookup.
+        let mut internal_pins = vec![false; num_pins];
+        for (index, gate) in gates.iter().enumerate() {
+            if internal_gates[index] {
+                internal_pins[gate.pins()].fill(true);
+            }
+        }
+        let mut cell_inputs = cell_inputs;
+        cell_inputs.sort_unstable_by_key(|(pin, ..)| *pin);
+        for (pin, ..) in &cell_inputs {
+            internal_pins[pin.index()] = false;
+        }
+        let mut cell_outputs = cell_outputs;
+        cell_outputs.sort_unstable_by_key(|(net, ..)| *net);
+
         // Group the pins by the net they read, keeping identity order.
         let mut fanout_start = vec![0; num_nets + 1];
         for net in &pin_nets {
@@ -554,6 +703,10 @@ impl NetlistBuilder {
             num_primary_inputs,
             outputs,
             num_primary_outputs: primary_outputs.len(),
+            internal_nets,
+            internal_pins,
+            cell_inputs,
+            cell_outputs,
             order: Vec::new(),
             depth: 0,
         };
@@ -567,6 +720,11 @@ impl NetlistBuilder {
 /// Built by [`NetlistBuilder`]. Every net has exactly one [`Driver`], every
 /// gate has the inputs its [`GateKind`] requires, and the gates admit a
 /// topological order.
+///
+/// The netlist may hold library cell instances, expanded into internal
+/// gates. Their input pins are fault sites named `instance/pin`
+/// ([`cell_pin`](Netlist::cell_pin)); the nets and pins inside the
+/// expansion are not fault sites.
 ///
 /// # Panics
 ///
@@ -592,6 +750,16 @@ pub struct Netlist {
     /// Primary outputs, then scan cell data inputs.
     outputs: Vec<PinId>,
     num_primary_outputs: usize,
+    /// Whether each net and each sink pin lies inside a library cell
+    /// expansion, in identity order.
+    internal_nets: Vec<bool>,
+    internal_pins: Vec<bool>,
+    /// The input pins of the cell instances by sink pin: the pin, the
+    /// instance, the pin name and the net read.
+    cell_inputs: Vec<(PinId, String, String, NetId)>,
+    /// The output pins of the cell instances by net driven: the net, the
+    /// instance and the pin name.
+    cell_outputs: Vec<(NetId, String, String)>,
     order: Vec<GateId>,
     depth: u32,
 }
@@ -693,6 +861,78 @@ impl Netlist {
             net: self.pin_nets[pin.index()],
             sink: self.pin_sinks[pin.index()],
         }
+    }
+
+    /// Returns whether `net` lies inside a library cell expansion, which
+    /// makes it no fault site.
+    pub fn is_internal_net(&self, net: NetId) -> bool {
+        self.internal_nets[net.index()]
+    }
+
+    /// Returns whether `pin` lies inside a library cell expansion, which
+    /// makes it no fault site. The input pin of a cell instance is not
+    /// internal.
+    pub fn is_internal_pin(&self, pin: PinId) -> bool {
+        self.internal_pins[pin.index()]
+    }
+
+    /// Returns whether a fault of the design sits at `site`: every stem
+    /// and every sink pin that is not inside a library cell expansion.
+    pub fn is_fault_site(&self, site: FaultSite) -> bool {
+        match site {
+            FaultSite::Stem(net) => !self.is_internal_net(net),
+            FaultSite::Pin(pin) => !self.is_internal_pin(pin),
+        }
+    }
+
+    /// Returns every stem and sink pin a fault sits at: the nets that are
+    /// not internal, in identity order, then the pins that are not.
+    pub fn fault_sites(&self) -> impl DoubleEndedIterator<Item = FaultSite> + '_ {
+        self.nets()
+            .filter(|&net| !self.is_internal_net(net))
+            .map(FaultSite::Stem)
+            .chain(
+                self.pins()
+                    .filter(|&pin| !self.is_internal_pin(pin))
+                    .map(FaultSite::Pin),
+            )
+    }
+
+    /// Returns the input pin of a library cell instance that reads
+    /// through `pin`, or `None` when `pin` is not one.
+    pub fn cell_pin(&self, pin: PinId) -> Option<CellPin<'_>> {
+        let index = self
+            .cell_inputs
+            .binary_search_by_key(&pin, |&(site, ..)| site)
+            .ok()?;
+        let (site, instance, name, net) = &self.cell_inputs[index];
+        Some(CellPin {
+            instance,
+            pin: name,
+            net: *net,
+            site: Some(*site),
+        })
+    }
+
+    /// Returns the output pin of a library cell instance that drives
+    /// `net`, or `None` when no cell drives it.
+    pub fn cell_output(&self, net: NetId) -> Option<CellPin<'_>> {
+        let index = self
+            .cell_outputs
+            .binary_search_by_key(&net, |&(driven, ..)| driven)
+            .ok()?;
+        let (_, instance, name) = &self.cell_outputs[index];
+        Some(CellPin {
+            instance,
+            pin: name,
+            net,
+            site: None,
+        })
+    }
+
+    /// Returns whether the netlist holds a library cell expansion.
+    pub fn has_expansion(&self) -> bool {
+        self.internal_nets.iter().any(|&internal| internal)
     }
 
     /// Returns the scan cell `cell`.

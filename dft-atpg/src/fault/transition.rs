@@ -102,6 +102,7 @@
 //! # Ok::<(), dft_atpg::fault::NetlistError>(())
 //! ```
 
+use super::collapse::FaultSites;
 use super::{FaultSite, GateKind, Netlist, StuckAtFault};
 
 /// Which edge a [`TransitionFault`] delays.
@@ -185,17 +186,15 @@ impl FaultSite {
 }
 
 /// Returns every transition fault of `netlist`, uncollapsed: slow to rise
-/// then slow to fall on every net stem, then on every sink pin, by
-/// increasing identity. A fault and the stuck-at fault at the same
-/// position of
+/// then slow to fall on every net stem, then on every sink pin, that is
+/// not inside a library cell expansion, by increasing identity. A fault
+/// and the stuck-at fault at the same position of
 /// [`CollapsedFaults::mappings`](super::CollapsedFaults::mappings) share a
 /// site, and the transition holds the value that fault is stuck at.
 /// [`CollapsedTransitionFaults`] groups these faults into classes.
 pub fn transition_faults(netlist: &Netlist) -> impl Iterator<Item = TransitionFault> + '_ {
     netlist
-        .nets()
-        .map(FaultSite::Stem)
-        .chain(netlist.pins().map(FaultSite::Pin))
+        .fault_sites()
         .flat_map(|site| [site.slow_to_rise(), site.slow_to_fall()])
 }
 
@@ -220,7 +219,7 @@ pub struct TransitionFaultMapping {
 /// last, the site farthest downstream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CollapsedTransitionFaults {
-    num_nets: usize,
+    sites: FaultSites,
     mappings: Vec<TransitionFaultMapping>,
     representatives: Vec<TransitionFault>,
 }
@@ -228,24 +227,38 @@ pub struct CollapsedTransitionFaults {
 impl CollapsedTransitionFaults {
     /// Groups both edges on every driven net (including constants, scan
     /// outputs and dangling nets) and every sink pin of `graph` into
-    /// classes. Tied gate input positions, primary outputs and scan data
-    /// inputs each have their own pin.
+    /// classes, except the nets and pins inside a library cell expansion.
+    /// Tied gate input positions, primary outputs, scan data inputs and
+    /// library cell input pins each have their own pin. The rules run over
+    /// the whole graph, so a class reaches through a cell; it is then kept
+    /// for the fault sites of the design, and the member farthest
+    /// downstream that is a fault site represents it.
     pub fn new(graph: &Netlist) -> Self {
+        let sites = FaultSites::of(graph);
         let num_nets = graph.num_nets();
-        let mut mappings: Vec<_> = transition_faults(graph)
+        let mut full: Vec<_> = graph
+            .nets()
+            .map(FaultSite::Stem)
+            .chain(graph.pins().map(FaultSite::Pin))
+            .flat_map(|site| [site.slow_to_rise(), site.slow_to_fall()])
             .map(|fault| TransitionFaultMapping {
                 fault,
                 representative: fault,
             })
             .collect();
-        collapse_equivalences(graph, num_nets, &mut mappings);
+        collapse_equivalences(graph, num_nets, &mut full);
+        let mappings = if graph.has_expansion() {
+            project(graph, &sites, num_nets, &full)
+        } else {
+            full
+        };
         let representatives = mappings
             .iter()
             .filter(|m| m.fault == m.representative)
             .map(|m| m.fault)
             .collect();
         Self {
-            num_nets,
+            sites,
             mappings,
             representatives,
         }
@@ -257,14 +270,15 @@ impl CollapsedTransitionFaults {
     }
 
     /// Looks up a fault of the same graph. As with the netlist's own ID
-    /// lookups, an out-of-range identity panics.
+    /// lookups, an out-of-range identity panics, and so does a site
+    /// inside a library cell expansion.
     pub fn mapping(&self, fault: TransitionFault) -> &TransitionFaultMapping {
-        let in_range = match fault.site {
-            FaultSite::Stem(net) => net.index() < self.num_nets,
-            FaultSite::Pin(pin) => pin.index() < self.mappings.len() / 2 - self.num_nets,
-        };
-        assert!(in_range, "site outside the fault universe");
-        &self.mappings[fault.index(self.num_nets)]
+        &self.mappings[self.sites.transition_row(fault)]
+    }
+
+    /// The position of `fault` among [`mappings`](Self::mappings).
+    pub(crate) fn row(&self, fault: TransitionFault) -> usize {
+        self.sites.transition_row(fault)
     }
 
     /// Retained targets in raw fault order.
@@ -291,6 +305,60 @@ impl CollapsedTransitionFaults {
             self.collapsed_count() as f64 / self.raw_count() as f64
         }
     }
+}
+
+/// Keeps of the full collapse `full` what the fault sites of `graph`
+/// hold, over `num_nets` nets.
+///
+/// The three rules give equalities only, so every member of a class has
+/// the tests of its representative. A fault site whose representative is
+/// internal takes instead, of the fault sites whose representative is the
+/// same, which are in that class, the one farthest downstream by the
+/// level of its net, and the first in raw order among those at the same
+/// level, or itself when there is none.
+fn project(
+    graph: &Netlist,
+    sites: &FaultSites,
+    num_nets: usize,
+    full: &[TransitionFaultMapping],
+) -> Vec<TransitionFaultMapping> {
+    let level = |site: FaultSite| {
+        graph.net_level(match site {
+            FaultSite::Stem(net) => net,
+            FaultSite::Pin(pin) => graph.pin(pin).net,
+        })
+    };
+    let mut stands = vec![(usize::MAX, 0u32); full.len()];
+    for (index, mapping) in full.iter().enumerate() {
+        if sites.slot(mapping.fault.site).is_some() {
+            let representative = mapping.representative.index(num_nets);
+            let at = level(mapping.fault.site);
+            if at >= stands[representative].1 {
+                stands[representative] = (index, at);
+            }
+        }
+    }
+    full.iter()
+        .enumerate()
+        .filter(|(_, mapping)| sites.slot(mapping.fault.site).is_some())
+        .map(|(index, mapping)| {
+            let representative = mapping.representative.index(num_nets);
+            let representative = if sites.slot(full[representative].fault.site).is_some() {
+                representative
+            } else {
+                let through = stands[representative].0;
+                if through == usize::MAX {
+                    index
+                } else {
+                    through
+                }
+            };
+            TransitionFaultMapping {
+                fault: mapping.fault,
+                representative: full[representative].fault,
+            }
+        })
+        .collect()
 }
 
 /// Returns the fault that delays `transition` at `site`.

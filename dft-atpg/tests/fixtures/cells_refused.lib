@@ -1,0 +1,105 @@
+/* Provenance: original construction. The cells the reader of dft-atpg
+   refuses: a sequential cell of each group it names, a three-state
+   buffer, a bus, a bundle, an output without a function and a pin of a
+   direction it does not model, written for these tests and taken from no
+   other library. The inverter sits beside them so that a test can show
+   the library loads and the cells beside them are still accepted. */
+library (dft_atpg_refused) {
+  delay_model : table;
+  time_unit : "1ns";
+  capacitive_load_unit (1, pf);
+  voltage_unit : "1V";
+  current_unit : "1mA";
+  pulling_resistance_unit (1, kohm);
+  leakage_power_unit : "nW";
+
+  type (dft_atpg_bits) {
+    base_type : array;
+    data_type : bit;
+    bit_width : 2;
+    bit_from : 0;
+    bit_to : 1;
+    downto : false;
+  }
+
+  cell (INV) {
+    pin (A) { direction : input; }
+    pin (Y) { direction : output; function : "A'"; }
+  }
+  cell (DFF) {
+    ff (IQ, IQN) {
+      clocked_on : "CK";
+      next_state : "D";
+      clear : "!RN";
+    }
+    pin (D) { direction : input; }
+    pin (CK) { direction : input; clock : true; }
+    pin (RN) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+  }
+  cell (DFFB) {
+    ff_bank (IQ, IQN) {
+      clocked_on : "CK";
+      next_state : "D";
+    }
+    pin (D) { direction : input; }
+    pin (CK) { direction : input; clock : true; }
+    pin (Q) { direction : output; function : "IQ"; }
+  }
+  cell (DLAT) {
+    latch (IQ, IQN) {
+      enable : "G";
+      data_in : "D";
+    }
+    pin (D) { direction : input; }
+    pin (G) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+  }
+  cell (DLATB) {
+    latch_bank (IQ, IQN) {
+      enable : "G";
+      data_in : "D";
+    }
+    pin (D) { direction : input; }
+    pin (G) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+  }
+  cell (STCELL) {
+    statetable (D, G, Q) {
+      table : "H H : - : L, L L : - : H";
+    }
+    pin (D) { direction : input; }
+    pin (G) { direction : input; }
+    pin (Q) { direction : output; function : "Q"; }
+  }
+  cell (TBUF) {
+    pin (A) { direction : input; }
+    pin (E) { direction : input; }
+    pin (Y) { direction : output; three_state : "E"; function : "A"; }
+  }
+  cell (BUSCELL) {
+    bus (D) {
+      bus_type : dft_atpg_bits;
+      direction : input;
+      pin (D[0]) { direction : input; }
+      pin (D[1]) { direction : input; }
+    }
+    pin (Y) { direction : output; function : "D[0] & D[1]"; }
+  }
+  cell (BUNDLECELL) {
+    bundle (W) {
+      members (WA, WB);
+      pin (WA) { direction : input; }
+      pin (WB) { direction : input; }
+    }
+    pin (Y) { direction : output; function : "WA & WB"; }
+  }
+  cell (NOFUNC) {
+    pin (A) { direction : input; }
+    pin (Y) { direction : output; }
+  }
+  cell (IOCELL) {
+    pin (A) { direction : inout; }
+    pin (Y) { direction : output; function : "A"; }
+  }
+}

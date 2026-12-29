@@ -10,3 +10,6 @@ authors.workspace = true
 readme = "README.md"
 keywords = ["eda", "dft", "atpg", "fault-simulation", "scan-chain"]
 categories = ["science", "command-line-utilities"]
+
+[dependencies]
+chronos = { git = "https://github.com/2AMLogic/chronos", rev = "f51958c2a77b8a2791b63d4e15d7c27ced36df23", default-features = false }

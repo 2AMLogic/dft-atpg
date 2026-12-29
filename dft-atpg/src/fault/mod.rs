@@ -29,6 +29,13 @@
 //! that universe and [`CollapsedTransitionFaults`] for its equivalence
 //! classes.
 //!
+//! A netlist read with a Liberty [`Library`](liberty::Library) holds
+//! library cell instances, expanded into internal gates. The input pin
+//! `u1/A` of an instance is a sink pin of the net it reads, and a fault
+//! there reaches every use of the pin inside the cell and nothing else;
+//! nothing else inside the expansion is a fault site, and
+//! [`Netlist::fault_sites`] lists exactly the sites of the design.
+//!
 //! ```
 //! use dft_atpg::fault::{CollapsedFaults, Driver, GateKind, NetlistBuilder};
 //!
@@ -50,19 +57,23 @@
 //! ```
 
 mod collapse;
+pub mod liberty;
 mod netlist;
 mod primitive;
 mod transition;
 pub mod verilog;
 
+pub(crate) use collapse::FaultSites;
 pub use collapse::{CollapsedFaults, FaultCoverage, FaultMapping, FaultSite, StuckAtFault};
 pub use netlist::{
-    Driver, Gate, GateId, NetId, Netlist, NetlistBuilder, NetlistError, Pin, PinId, ScanCell,
-    ScanCellId, Sink, MAX_REPORTED_CYCLE_NETS,
+    CellPin, Driver, Gate, GateId, NetId, Netlist, NetlistBuilder, NetlistError, Pin, PinId,
+    ScanCell, ScanCellId, Sink, MAX_REPORTED_CYCLE_NETS,
 };
 pub use primitive::{Arity, GateKind};
 pub use transition::{
     transition_faults, CollapsedTransitionFaults, Transition, TransitionFault,
     TransitionFaultMapping,
 };
-pub use verilog::{parse_verilog, tokenize_verilog, VerilogError, VerilogToken};
+pub use verilog::{
+    parse_verilog, parse_verilog_with_library, tokenize_verilog, VerilogError, VerilogToken,
+};

@@ -3,7 +3,7 @@
 //! Written by hand with a fixed key order, so the same diagnosis gives
 //! the same text. Written from scratch for this crate.
 
-use crate::fault::{FaultSite, Netlist, StuckAtFault, TransitionFault};
+use crate::fault::{FaultSite, Netlist, PinId, StuckAtFault, TransitionFault};
 use crate::json::escaped;
 
 use super::{
@@ -27,6 +27,15 @@ fn line(json: &mut String, indent: usize, text: &str) {
     json.push('\n');
 }
 
+/// What reads the net at `pin`: `instance/pin` for the input pin of a
+/// library cell instance, and otherwise the sink as it is described.
+fn reader(netlist: &Netlist, pin: PinId) -> String {
+    netlist
+        .cell_pin(pin)
+        .map(|cell_pin| cell_pin.name())
+        .unwrap_or_else(|| netlist.pin(pin).sink.to_string())
+}
+
 /// Returns one fault as a JSON object.
 fn fault_json(netlist: &Netlist, fault: StuckAtFault) -> String {
     let stuck_at = usize::from(fault.stuck_at);
@@ -41,7 +50,7 @@ fn fault_json(netlist: &Netlist, fault: StuckAtFault) -> String {
                 "{{\"stuck_at\": {stuck_at}, \"site\": \"pin\", \"net\": \"{}\", \"pin\": {}, \"reader\": \"{}\"}}",
                 escaped(netlist.net_name(observed.net)),
                 pin.0,
-                escaped(&observed.sink.to_string())
+                escaped(&reader(netlist, pin))
             )
         }
     }
@@ -61,7 +70,7 @@ fn transition_fault_json(netlist: &Netlist, fault: TransitionFault) -> String {
                 "{{\"transition\": \"{transition}\", \"site\": \"pin\", \"net\": \"{}\", \"pin\": {}, \"reader\": \"{}\"}}",
                 escaped(netlist.net_name(observed.net)),
                 pin.0,
-                escaped(&observed.sink.to_string())
+                escaped(&reader(netlist, pin))
             )
         }
     }
