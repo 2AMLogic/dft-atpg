@@ -12,7 +12,8 @@ use std::process::ExitCode;
 
 use dft_atpg::atpg::{Flow, ShiftFlow, TransitionFlow};
 use dft_atpg::export::{
-    launch_on_capture, launch_on_shift, single_capture, Pattern, Stil, Testbench,
+    launch_on_capture, launch_on_shift, single_capture, validate_transition_design, Pattern, Stil,
+    Testbench,
 };
 use dft_atpg::fault::Netlist;
 use dft_atpg::scan::{parse_structural_module, Design, ParsedModule, Stitched};
@@ -171,6 +172,9 @@ fn generate(
     capture: &Netlist,
 ) -> Result<(Vec<Pattern>, String), Failure> {
     let input = |error: &dyn fmt::Display| Failure::Input(error.to_string());
+    if matches!(mode, Mode::LaunchOnCapture | Mode::LaunchOnShift) {
+        validate_transition_design(design, stitched).map_err(|e| input(&e))?;
+    }
     match mode {
         Mode::StuckAt => {
             let tests = Flow::new(capture).run();
@@ -181,8 +185,6 @@ fn generate(
         }
         Mode::LaunchOnCapture => {
             let netlist = design.netlist();
-            // Refuses an unsupported design before any test is generated.
-            launch_on_capture_supports(design, stitched)?;
             let tests = TransitionFlow::new(netlist).run();
             let reports = TransitionSimulator::with_faults(netlist, [])
                 .simulate(tests.patterns())
@@ -214,23 +216,6 @@ fn generate(
             Ok((patterns, tests.coverage_json()))
         }
     }
-}
-
-/// Runs the checks [`launch_on_capture`] makes of the design, on an empty
-/// batch.
-fn launch_on_capture_supports(design: &Design, stitched: &Stitched) -> Result<(), Failure> {
-    let netlist = design.netlist();
-    let zero = dft_atpg::sim::Pattern::new(vec![
-        dft_atpg::sim::Tri::Zero;
-        netlist.combinational_inputs().len()
-    ]);
-    let patterns = [zero];
-    let reports = TransitionSimulator::with_faults(netlist, [])
-        .simulate(&patterns)
-        .map_err(|error| Failure::Input(error.to_string()))?;
-    launch_on_capture(design, stitched, &patterns, &reports[0], false)
-        .map(drop)
-        .map_err(|error| Failure::Input(error.to_string()))
 }
 
 fn run(options: &Options) -> Result<(), Failure> {

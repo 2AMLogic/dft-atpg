@@ -1,8 +1,11 @@
 //! Writes a set of files into one directory, all of them or none.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Write as _};
+use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
+
+#[cfg(windows)]
+const WRITER_LOCK_FILE: &str = ".dft-atpg-write.lock";
 
 /// One file on its way into the directory.
 struct Entry {
@@ -24,55 +27,103 @@ struct Entry {
 /// time, so the files left are all of one call. A process killed part way is
 /// not covered.
 pub(crate) fn write_all(dir: &Path, input: &Path, files: &[(&str, String)]) -> Result<(), String> {
-    let (created, _lock) = lock(dir)?;
-    let outcome = write_locked(dir, input, files);
-    if outcome.is_err() && created {
-        let _ = fs::remove_dir(dir);
-    }
-    outcome
-}
-
-/// Creates `dir` if it is missing and takes the exclusive lock of writing
-/// into it, waiting for another holder. Returns whether this call created
-/// the directory, and the handle that holds the lock until dropped.
-fn lock(dir: &Path) -> Result<(bool, File), String> {
-    let failed = |error| format!("cannot lock {}: {error}", dir.display());
     loop {
         let created = match fs::create_dir(dir) {
             Ok(()) => true,
             Err(error) if error.kind() == ErrorKind::AlreadyExists && dir.is_dir() => false,
             Err(error) => return Err(format!("cannot create {}: {error}", dir.display())),
         };
-        // The directory itself is locked, which leaves no lock file in it.
-        #[cfg(unix)]
-        let handle = File::open(dir);
-        #[cfg(not(unix))]
-        let handle = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(dir.join(".dft-atpg.lock"));
-        let handle = match handle {
-            Ok(handle) => handle,
+        let (outcome, held) = match lock(dir) {
+            Ok(Some(held)) => (write_locked(dir, input, files), Some(held)),
             // A failed writer removed the directory it had created.
-            Err(error) if error.kind() == ErrorKind::NotFound => continue,
-            Err(error) => return Err(failed(error)),
+            Ok(None) => continue,
+            Err(error) => (Err(format!("cannot lock {}: {error}", dir.display())), None),
         };
-        handle.lock().map_err(failed)?;
-        // The same may have happened while this call waited.
+        // On Windows, closing the handle removes the lock file. A writer
+        // that acquires the lock next makes the directory nonempty again.
+        #[cfg(not(unix))]
+        drop(held);
+        if outcome.is_err() && created {
+            let _ = fs::remove_dir(dir);
+        }
+        // On Unix, remove the empty directory while still holding its lock.
         #[cfg(unix)]
+        drop(held);
+        return outcome;
+    }
+}
+
+/// Holds exclusive access until the handle closes. `None` means to retry
+/// directory creation because the directory disappeared or was replaced.
+#[cfg(unix)]
+fn lock(dir: &Path) -> io::Result<Option<File>> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let handle = match File::open(dir) {
+        Ok(handle) => handle,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    handle.lock()?;
+    let held = handle.metadata()?;
+    match fs::metadata(dir) {
+        Ok(found) if (found.dev(), found.ino()) == (held.dev(), held.ino()) => Ok(Some(handle)),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(windows)]
+fn lock(dir: &Path) -> io::Result<Option<File>> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::thread;
+    use std::time::Duration;
+
+    // Win32 CreateFileW flags and sharing error.
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+
+    let path = dir.join(WRITER_LOCK_FILE);
+    loop {
+        // Exclusive creation grants the lock. Closing the handle releases
+        // it and removes the file together, so waiters contend on the name.
+        let error = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+            .open(&path)
         {
-            use std::os::unix::fs::MetadataExt as _;
-            let held = handle.metadata().map_err(failed)?;
-            match fs::metadata(dir) {
-                Ok(found) if (found.dev(), found.ino()) == (held.dev(), held.ino()) => {}
-                Ok(_) => continue,
-                Err(error) if error.kind() == ErrorKind::NotFound => continue,
-                Err(error) => return Err(failed(error)),
+            Ok(handle) => return Ok(Some(handle)),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => error,
+        };
+        if error.raw_os_error() != Some(ERROR_SHARING_VIOLATION) {
+            if error.kind() != ErrorKind::AlreadyExists {
+                return Err(error);
+            }
+            // CREATE_NEW also reports an unrelated file at this name. Only
+            // wait for an open handle that denies sharing. Inspect a link
+            // itself so a dangling link is treated as an occupied name.
+            match OpenOptions::new()
+                .read(true)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&path)
+            {
+                Err(probe) if probe.kind() == ErrorKind::NotFound => continue,
+                Err(probe) if probe.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {}
+                _ => return Err(error),
             }
         }
-        return Ok((created, handle));
+        thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn lock(_dir: &Path) -> io::Result<Option<File>> {
+    Err(ErrorKind::Unsupported.into())
 }
 
 /// Creates the directory of this call's staged and replaced files.
@@ -183,7 +234,7 @@ fn commit(entries: &mut [Entry]) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
     use std::sync::mpsc;
     use std::thread;
@@ -244,7 +295,7 @@ mod tests {
     fn a_writer_waits_for_the_directory() {
         let scratch = Scratch::new("lock");
         let dir = scratch.0.clone();
-        let (_, held) = lock(&dir).unwrap();
+        let held = lock(&dir).unwrap().unwrap();
         let (done, finished) = mpsc::channel();
         let writer = thread::spawn({
             let dir = dir.clone();
@@ -260,5 +311,16 @@ mod tests {
         finished.recv().unwrap().unwrap();
         writer.join().unwrap();
         assert_eq!(fs::read_to_string(dir.join("a")).unwrap(), "new");
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_existing_lock_path_is_preserved() {
+        let scratch = Scratch::new("lock-collision");
+        let path = scratch.0.join(WRITER_LOCK_FILE);
+        fs::write(&path, "unrelated").unwrap();
+        assert!(lock(&scratch.0).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "unrelated");
     }
 }

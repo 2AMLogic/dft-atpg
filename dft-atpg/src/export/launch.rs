@@ -102,6 +102,36 @@ impl fmt::Display for LaunchError {
 
 impl std::error::Error for LaunchError {}
 
+/// Checks that a stitched design can be used for launch on capture and
+/// launch on shift, independently of any generated patterns or reports.
+///
+/// # Errors
+///
+/// Returns [`LaunchError`] if `stitched` was not made from `design`, a
+/// flip-flop has a reset, or logic or a primary output reads the clock.
+pub fn validate_transition_design(design: &Design, stitched: &Stitched) -> Result<(), LaunchError> {
+    if let Some(flip_flop) = design
+        .flip_flops()
+        .iter()
+        .find(|flip_flop| flip_flop.reset() != Reset::None)
+    {
+        return Err(LaunchError::SynchronousReset {
+            flip_flop: flip_flop.name().to_owned(),
+        });
+    }
+    if design.stitch(stitched.chain_map().num_chains()).as_ref() != Ok(stitched) {
+        return Err(LaunchError::OtherDesign);
+    }
+    // A stitched design has flip-flops, and they share one clock.
+    let clock = design.flip_flop(ScanCellId(0)).clock().net;
+    if !design.netlist().fanout(clock).is_empty() {
+        return Err(LaunchError::ClockRead {
+            clock: design.netlist().net_name(clock).to_owned(),
+        });
+    }
+    Ok(())
+}
+
 /// A design before and after scan that the two-frame model describes, with
 /// what both exporters read of it.
 struct Scanned<'a> {
@@ -121,26 +151,9 @@ impl<'a> Scanned<'a> {
     /// Returns `design` with `stitched`, once the two-frame model
     /// describes the design and `stitched` is its scan insertion.
     fn new(design: &'a Design, stitched: &Stitched) -> Result<Self, LaunchError> {
+        validate_transition_design(design, stitched)?;
         let netlist = design.netlist();
-        if let Some(flip_flop) = design
-            .flip_flops()
-            .iter()
-            .find(|flip_flop| flip_flop.reset() != Reset::None)
-        {
-            return Err(LaunchError::SynchronousReset {
-                flip_flop: flip_flop.name().to_owned(),
-            });
-        }
-        if design.stitch(stitched.chain_map().num_chains()).as_ref() != Ok(stitched) {
-            return Err(LaunchError::OtherDesign);
-        }
-        // A stitched design has flip-flops, and they share one clock.
         let clock = design.flip_flop(ScanCellId(0)).clock().net;
-        if !netlist.fanout(clock).is_empty() {
-            return Err(LaunchError::ClockRead {
-                clock: netlist.net_name(clock).to_owned(),
-            });
-        }
         let cells = design.flip_flops().len();
         let chains = stitch_chains(design, stitched);
         let inputs = netlist.primary_inputs().len();

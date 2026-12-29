@@ -227,6 +227,36 @@ fn a_write_failure_part_way_restores_the_directory() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn failure_to_open_a_new_output_directory_cleans_it_up() {
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    let scratch = Scratch::new("lock-failure");
+    let probe = scratch.0.join("no-read-permission");
+    fs::DirBuilder::new().mode(0o300).create(&probe).unwrap();
+    let can_open = fs::File::open(&probe).is_ok();
+    fs::remove_dir(probe).unwrap();
+    if can_open {
+        // A privileged test runner can bypass the directory permissions.
+        return;
+    }
+
+    let input = scratch.file("counter.v", COUNTER);
+    let out = scratch.0.join("out");
+    let output = Command::new("sh")
+        .args(["-c", "umask 0477; exec \"$@\"", "sh"])
+        .arg(env!("CARGO_BIN_EXE_dft-atpg"))
+        .args(["--chains", "2", "--out-dir"])
+        .arg(&out)
+        .arg(input)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("cannot lock"));
+    assert!(!out.exists());
+}
+
 /// Provenance: original construction. A flip-flop clocked and fed by one
 /// net, with and without a buffer reading that net; no expected values.
 #[test]
@@ -242,6 +272,19 @@ fn capturing_the_clock_is_bad_input() {
             let name = format!("clock-{name}-{}", mode.unwrap_or("stuck-at"));
             check_failure(&name, source, "1", mode, 3);
         }
+    }
+}
+
+/// Provenance: original construction. An unobserved flip-flop takes `a`,
+/// and a buffer exposes the clock at the only output. The clock does not
+/// reach the flip-flop's data pin.
+#[test]
+fn transition_modes_reject_a_clock_read_by_output_logic() {
+    let source = "module m (clk, a, y);\n input clk, a;\n output y;\n wire q;\n\
+                  DFF f (.C(clk), .D(a), .Q(q));\n BUF b (.A(clk), .Y(y));\nendmodule\n";
+    for mode in ["loc", "los"] {
+        let name = format!("clock-output-{mode}");
+        check_failure(&name, source, "1", Some(mode), 3);
     }
 }
 

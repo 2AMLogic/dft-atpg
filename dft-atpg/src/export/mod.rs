@@ -289,7 +289,7 @@ mod testbench;
 #[cfg(test)]
 mod tests;
 
-pub use launch::{launch_on_capture, launch_on_shift, LaunchError};
+pub use launch::{launch_on_capture, launch_on_shift, validate_transition_design, LaunchError};
 pub use single::single_capture;
 pub use stil::{Stil, StilError};
 pub use testbench::{Capture, Expect, Load, Pattern, PatternError, Testbench};
