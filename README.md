@@ -9,7 +9,7 @@ simulator, launch-on-capture two-frame transition fault simulation and test
 generation, launch-on-shift transition fault simulation and test generation, PODEM with a CDCL SAT fallback, pattern compaction and coverage reports, scan DRC
 and balanced full-scan chain insertion, self-checking Verilog testbenches for
 scan replay, stuck-at and transition fault diagnosis from failing-response
-logs, and a CI check for the clean-room licence
+logs, stored fault dictionaries for both, and a CI check for the clean-room licence
 boundary. See [ROADMAP.md](ROADMAP.md) for the plan.
 
 ## Why build this

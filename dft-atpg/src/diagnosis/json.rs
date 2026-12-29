@@ -73,7 +73,7 @@ trait Ranked {
     /// The fault of the class.
     type Fault: Copy;
     /// The `matched`, `missed` and `extra` counts.
-    fn counts(&self) -> (usize, usize, usize);
+    fn counts(&self) -> (u64, u64, u64);
     /// Every raw fault of the class, in raw order.
     fn faults(&self) -> &[Self::Fault];
 }
@@ -81,7 +81,7 @@ trait Ranked {
 impl Ranked for Candidate {
     type Fault = StuckAtFault;
 
-    fn counts(&self) -> (usize, usize, usize) {
+    fn counts(&self) -> (u64, u64, u64) {
         (self.matched, self.missed, self.extra)
     }
 
@@ -93,7 +93,7 @@ impl Ranked for Candidate {
 impl Ranked for TransitionCandidate {
     type Fault = TransitionFault;
 
-    fn counts(&self) -> (usize, usize, usize) {
+    fn counts(&self) -> (u64, u64, u64) {
         (self.matched, self.missed, self.extra)
     }
 
