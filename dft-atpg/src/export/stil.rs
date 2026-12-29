@@ -816,19 +816,12 @@ impl<'a> Stil<'a> {
     fn scan_in(&self, load: Option<&Pattern>, cycle: usize) -> Assignment {
         let map = self.stitched.chain_map();
         let shifts = map.shift_cycles();
-        let on_shift = load.is_some_and(|pattern| pattern.capture == Capture::LaunchOnShift);
         let mut driven = String::with_capacity(map.num_chains());
-        for (chain_index, chain) in map.chains().iter().enumerate() {
-            let position = shifts + usize::from(on_shift) - 1 - cycle;
-            driven.push(match load {
-                Some(pattern) if on_shift && position == chain.length() => {
-                    bit(pattern.pushed_out[chain_index])
-                }
-                Some(pattern) if position < chain.length() => {
-                    bit(pattern.load[chain_index][position])
-                }
-                _ => '0',
-            });
+        for chain_index in 0..map.chains().len() {
+            driven.push(bit(load.is_some_and(|pattern| {
+                let position = pattern.load_edges(shifts) - 1 - cycle;
+                pattern.load_bit(chain_index, position).value()
+            })));
         }
         Assignment::new(self.layout.name("si"), driven)
     }

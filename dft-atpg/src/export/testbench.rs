@@ -97,6 +97,51 @@ pub struct Pattern {
     pub response: Vec<Vec<Expect>>,
 }
 
+/// What a load edge puts on one chain, as [`Pattern::load_bit`] finds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LoadBit {
+    /// The bit the position holds once the load is over.
+    Loaded(bool),
+    /// The [`pushed_out`](Pattern::pushed_out) bit of the chain.
+    PushedOut(bool),
+    /// A position the chain does not have, driven with 0.
+    Padding,
+}
+
+impl LoadBit {
+    /// The value driven on `scan_in`.
+    pub(super) const fn value(self) -> bool {
+        match self {
+            Self::Loaded(bit) | Self::PushedOut(bit) => bit,
+            Self::Padding => false,
+        }
+    }
+}
+
+impl Pattern {
+    /// The number of rising edges of a load of `shifts` shift cycles: one
+    /// more under launch on shift, for the launch edge. A full load has
+    /// the `shift_cycles` of the chain map, and a parallel load the cycles
+    /// it keeps.
+    pub(super) fn load_edges(&self, shifts: usize) -> usize {
+        shifts + usize::from(self.capture == Capture::LaunchOnShift)
+    }
+
+    /// The bit the load shifts into chain `chain` for `position`: the edge
+    /// `load_edges - 1 - position` drives it. The pattern must have passed
+    /// [`check_vectors`] and [`check_pushed_out`].
+    pub(super) fn load_bit(&self, chain: usize, position: usize) -> LoadBit {
+        let load = &self.load[chain];
+        match position.cmp(&load.len()) {
+            Ordering::Less => LoadBit::Loaded(load[position]),
+            Ordering::Equal if self.capture == Capture::LaunchOnShift => {
+                LoadBit::PushedOut(self.pushed_out[chain])
+            }
+            _ => LoadBit::Padding,
+        }
+    }
+}
+
 /// Why a list of [`Pattern`]s cannot be replayed on a stitched design.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -637,34 +682,26 @@ impl<'a> Testbench<'a> {
         // chain map has shift cycles: its last edge is the launch, and the
         // one before the last leaves the chains in their frame-1 state.
         let on_shift = pattern.capture == Capture::LaunchOnShift;
-        let edges = shifts + usize::from(on_shift);
+        let edges = pattern.load_edges(shifts);
         for edge in first..edges {
             let launch = on_shift && edge + 1 == edges;
-            let position = shifts - edge - usize::from(!on_shift);
+            let position = edges - 1 - edge;
             let mut takes = Vec::new();
             // The bits of the literal, from chain 0 up: a design may have
             // more chains than any host integer has bits.
             let mut bits = Vec::with_capacity(chains);
-            for (chain_index, chain) in map.chains().iter().enumerate() {
-                // Under launch on shift the bit for position `p` goes on
-                // `scan_in[k]` at edge `M - p`, and a chain of length `L`
-                // takes its pushed-out bit at edge `M - L`, in place of
-                // the position it does not have; the edges before that
-                // are padding. Otherwise the bit goes at edge `M - 1 - p`
-                // and every position beyond the chain is padding.
-                let (bit, what) = match position.cmp(&chain.length()) {
-                    Ordering::Less => (
-                        pattern.load[chain_index][position],
-                        format!("chain {chain_index} takes position {position}"),
-                    ),
-                    Ordering::Equal if on_shift => (
-                        pattern.pushed_out[chain_index],
-                        format!("chain {chain_index} takes the bit it pushes out"),
-                    ),
-                    _ => (false, format!("padding on chain {chain_index}")),
-                };
-                bits.push(bit);
-                takes.push(what);
+            for chain_index in 0..map.chains().len() {
+                let bit = pattern.load_bit(chain_index, position);
+                takes.push(match bit {
+                    LoadBit::Loaded(_) => {
+                        format!("chain {chain_index} takes position {position}")
+                    }
+                    LoadBit::PushedOut(_) => {
+                        format!("chain {chain_index} takes the bit it pushes out")
+                    }
+                    LoadBit::Padding => format!("padding on chain {chain_index}"),
+                });
+                bits.push(bit.value());
             }
             line(
                 out,
@@ -1097,7 +1134,9 @@ impl<'a> Testbench<'a> {
 /// ahead: its loaded bit, the pushed-out bit of the chain where that
 /// position is the one the chain does not have, and 0 beyond.
 fn direct_set(stitched: &Stitched, pattern: &Pattern, kept: usize) -> Vec<Vec<bool>> {
-    let on_shift = usize::from(pattern.capture == Capture::LaunchOnShift);
+    // The edges a full load has left after the kept ones move the state
+    // set here: `kept`, and the launch edge under launch on shift.
+    let remaining_edges = pattern.load_edges(kept);
     stitched
         .chain_map()
         .chains()
@@ -1106,12 +1145,9 @@ fn direct_set(stitched: &Stitched, pattern: &Pattern, kept: usize) -> Vec<Vec<bo
         .map(|(chain_index, chain)| {
             (0..chain.length())
                 .map(|position| {
-                    let ahead = position + kept + on_shift;
-                    match ahead.cmp(&chain.length()) {
-                        Ordering::Less => pattern.load[chain_index][ahead],
-                        Ordering::Equal if on_shift == 1 => pattern.pushed_out[chain_index],
-                        _ => false,
-                    }
+                    pattern
+                        .load_bit(chain_index, position + remaining_edges)
+                        .value()
                 })
                 .collect()
         })
