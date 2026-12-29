@@ -465,6 +465,24 @@ impl<'a> Stil<'a> {
         })
     }
 
+    /// Returns the document of a run that generated no test. It declares
+    /// the signals, chains, timing and procedures, says that there is no
+    /// test, and has no `PatternBurst`, `PatternExec` or `Pattern` block.
+    /// [`new`](Self::new) refuses an empty list, so that a lost one is not
+    /// taken for this.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`StilError`] of a port that cannot be written, as
+    /// [`new`](Self::new) does.
+    pub fn without_patterns(stitched: &'a Stitched) -> Result<Self, StilError> {
+        Ok(Self {
+            stitched,
+            patterns: Vec::new(),
+            layout: Layout::new(stitched)?,
+        })
+    }
+
     /// Returns the patterns the document replays, in order.
     pub fn patterns(&self) -> &[Pattern] {
         &self.patterns
@@ -486,7 +504,11 @@ impl<'a> Stil<'a> {
         self.write_groups(&mut out);
         self.write_scan_structures(&mut out);
         self.write_timing(&mut out);
-        self.write_burst(&mut out);
+        if self.patterns.is_empty() {
+            out.push_str("// No test was generated: this document has 0 patterns.\n");
+        } else {
+            self.write_burst(&mut out);
+        }
         self.write_procedures(&mut out);
         self.write_patterns(&mut out);
         out

@@ -57,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - run: rustup show active-toolchain
@@ -87,5 +87,6 @@ jobs:
           cargo test -p dft-atpg --lib export:: -- --nocapture
           cargo test -p dft-atpg-wasm --lib -- --nocapture
           cargo test -p dft-atpg --test 'icarus_*' --test 'yosys_*' -- --nocapture
+          cargo test -p dft-atpg --test cli -- --nocapture
       - name: Verify failures with each tool missing
         run: python3 scripts/test_oracle_probes.py
