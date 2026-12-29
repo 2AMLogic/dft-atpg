@@ -9,7 +9,7 @@
 //! and the fault universes are checked against hand-wired primitive
 //! graphs and against the simulator itself.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use dft_atpg::atpg::{SlackTable, SlackWeighting, TransitionFlow, TwoFrame};
 use dft_atpg::diagnosis::{ChainOrder, Diagnoser, Failure, FailureLog, Observation};
@@ -1124,6 +1124,10 @@ fn the_slack_report_names_a_cell_pin_by_instance_and_pin() {
         json.contains(r#""net": "a", "pin": null, "site": null"#),
         "{json}"
     );
+    assert!(
+        json.contains("dft-atpg/transition-slack-coverage/2"),
+        "{json}"
+    );
 }
 
 #[test]
@@ -1316,4 +1320,81 @@ fn reports_name_the_cell_output_on_a_stem() {
     assert!(first.equivalent_faults.contains(&fault));
     let json = diagnosis.json();
     assert!(json.contains(r#""net": "y", "driver": "u1/Y""#), "{json}");
+}
+
+#[test]
+fn equivalent_sites_share_one_stuck_at_target() {
+    // Provenance: original construction.
+    for (cell, pins) in [
+        ("MAJ3", ".A(a), .B(b), .C(c)"),
+        ("MUX2", ".A(a), .B(b), .S(c)"),
+    ] {
+        let source = format!(
+            "module m(a, b, c, y); input a, b, c; output y; {cell} u1 ({pins}, .Y(y)); endmodule"
+        );
+        let netlist = library().parse_verilog(&source).unwrap();
+        let faults = CollapsedFaults::new(&netlist);
+        let mut targets = HashMap::new();
+        for mapping in faults.mappings() {
+            let target = targets
+                .entry(mapping.equivalence_class)
+                .or_insert(mapping.representative);
+            assert_eq!(*target, mapping.representative, "{cell} {mapping:?}");
+        }
+        assert!(faults.collapsed_count() <= targets.len(), "{cell}");
+    }
+}
+
+#[test]
+fn a_net_read_inside_an_expansion_takes_its_slack_on_the_sites_only() {
+    // Provenance: original construction.
+    let mut builder = NetlistBuilder::new();
+    let (a, y) = (builder.net("a"), builder.net("y"));
+    builder.add_primary_input(a);
+    builder.add_primary_output(y);
+    builder.add_expansion_gate(GateKind::Buf, y, &[a]);
+    let netlist = builder.build().unwrap();
+    let stem = FaultSite::Stem(a).slow_to_rise();
+    let mut table = SlackTable::new(&netlist);
+    table.set_net("a", -2.0).unwrap();
+    assert_eq!(table.slack(stem), Ok(Some(-2.0)));
+    let guidance = r#"{"nets": [{"net_name": "a", "worst_setup_slack_ps": -2.0}]}"#;
+    assert_eq!(
+        SlackTable::from_chronos_guidance(&netlist, guidance),
+        Ok(table)
+    );
+}
+
+#[test]
+fn an_output_left_unconnected_is_not_expanded() {
+    // Provenance: original construction. P is the parity of 13 inputs,
+    // one more than an expanded function may name.
+    let names: Vec<String> = (0..13).map(|i| format!("A{i}")).collect();
+    let pins: String = names
+        .iter()
+        .map(|name| format!("pin ({name}) {{ direction : input; }}\n"))
+        .collect();
+    let library = Library::parse(&format!(
+        "library (l) {{ cell (WIDE) {{ {pins}
+           pin (Y) {{ direction : output; function : \"A0\"; }}
+           pin (P) {{ direction : output; function : \"{}\"; }} }} }}",
+        names.join(" ^ ")
+    ))
+    .unwrap();
+    let connections: String = names.iter().map(|name| format!(".{name}(a), ")).collect();
+    let read = |outputs: &str| {
+        library.parse_verilog(&format!(
+            "module m(a, y, p); input a; output y, p; WIDE u1 ({connections}{outputs}); endmodule"
+        ))
+    };
+    for outputs in [".Y(y)", ".Y(y), .P()", ".P(), .Y(y)"] {
+        let netlist = library
+            .parse_verilog(&format!(
+                "module m(a, y); input a; output y; WIDE u1 ({connections}{outputs}); endmodule"
+            ))
+            .unwrap();
+        assert!(netlist.cell_output(netlist.net_id("y").unwrap()).is_some());
+    }
+    let error = read(".Y(y), .P(p)").unwrap_err().to_string();
+    assert!(error.contains("more than 12 inputs"), "{error}");
 }

@@ -248,6 +248,9 @@ fn bit_name(name: &str, range: Option<(u32, u32)>, place: u32) -> String {
 struct PendingCell<'a> {
     instance: &'a str,
     logic: Rc<Logic>,
+    /// The function each connected output is expanded from, in the order
+    /// of [`Logic::outputs`].
+    functions: Vec<Option<Rc<Expr>>>,
     /// The net each input pin of [`Logic::inputs`] reads, in that order.
     inputs: Vec<NetId>,
     /// The net each output pin of [`Logic::outputs`] drives, in that
@@ -262,6 +265,9 @@ struct Parser<'a> {
     pending: Vec<PendingCell<'a>>,
     /// The logic of each library cell instantiated so far, by name.
     logic: HashMap<&'a str, Rc<Logic>>,
+    /// The expanded form of each output function used so far, by cell name
+    /// and position among [`Logic::outputs`].
+    functions: HashMap<(&'a str, usize), Rc<Expr>>,
     nets: HashMap<&'a str, Declaration>,
     instances: HashSet<&'a str>,
     num_bits: usize,
@@ -297,6 +303,7 @@ impl<'a> Parser<'a> {
             library,
             pending: Vec::new(),
             logic: HashMap::new(),
+            functions: HashMap::new(),
             nets: HashMap::new(),
             instances: HashSet::new(),
             num_bits: 0,
@@ -782,6 +789,7 @@ impl<'a> Parser<'a> {
         let pins = cell.pins();
         let mut inputs = vec![None; logic.inputs.len()];
         let mut outputs: Vec<Option<NetId>> = vec![None; logic.outputs.len()];
+        let mut functions: Vec<Option<Rc<Expr>>> = vec![None; logic.outputs.len()];
         // Every pin named so far, connected or not.
         let mut named = vec![false; pins.len()];
         if self.tokens.current != ")" {
@@ -825,6 +833,7 @@ impl<'a> Parser<'a> {
                         .position(|output| output.position == slot)
                         .expect("every output of an accepted cell has a function");
                     if connected {
+                        functions[index] = Some(self.cell_function(cell, &logic, index, at)?);
                         let targets = self.operands(Self::slice)?;
                         let width = targets.iter().map(|slice| u64::from(slice.width)).sum();
                         self.one_bit(pin, at_pin, width)?;
@@ -849,41 +858,59 @@ impl<'a> Parser<'a> {
         self.pending.push(PendingCell {
             instance: name,
             logic,
+            functions,
             inputs: inputs.into_iter().flatten().collect(),
             outputs,
         });
         Ok(())
     }
 
-    /// Returns the logic of `cell`, whose type begins at byte `at`, with
-    /// each function in the form it is expanded in.
+    /// Returns the logic of `cell`, whose type begins at byte `at`.
     fn cell_logic(&mut self, cell: &'a LibraryCell, at: usize) -> Result<Rc<Logic>, VerilogError> {
         if let Some(logic) = self.logic.get(cell.name()) {
             return Ok(Rc::clone(logic));
         }
-        let mut logic = cell
+        let logic = cell
             .logic()
             .map_err(|error| self.tokens.error_at(at, error.to_string()))?;
+        let logic = Rc::new(logic);
+        self.logic.insert(cell.name(), Rc::clone(&logic));
+        Ok(logic)
+    }
+
+    /// Returns the form output `index` of `logic` is expanded from. Only a
+    /// connected output is asked for, so the limit on inputs does not apply
+    /// to one the design leaves unused.
+    fn cell_function(
+        &mut self,
+        cell: &'a LibraryCell,
+        logic: &Logic,
+        index: usize,
+        at: usize,
+    ) -> Result<Rc<Expr>, VerilogError> {
+        if let Some(function) = self.functions.get(&(cell.name(), index)) {
+            return Ok(Rc::clone(function));
+        }
         let inputs: Vec<&str> = logic
             .inputs
             .iter()
             .map(|input| input.pin.as_str())
             .collect();
-        for output in &mut logic.outputs {
-            output.function = canonical(&output.function, &inputs).ok_or_else(|| {
-                self.tokens.error_at(
-                    at,
-                    format!(
-                        "cell `{}` output `{}` has a function of more than {MAX_FUNCTION_INPUTS} inputs",
-                        cell.name(),
-                        output.pin
-                    ),
-                )
-            })?;
-        }
-        let logic = Rc::new(logic);
-        self.logic.insert(cell.name(), Rc::clone(&logic));
-        Ok(logic)
+        let output = &logic.outputs[index];
+        let function = canonical(&output.function, &inputs).ok_or_else(|| {
+            self.tokens.error_at(
+                at,
+                format!(
+                    "cell `{}` output `{}` has a function of more than {MAX_FUNCTION_INPUTS} inputs",
+                    cell.name(),
+                    output.pin
+                ),
+            )
+        })?;
+        let function = Rc::new(function);
+        self.functions
+            .insert((cell.name(), index), Rc::clone(&function));
+        Ok(function)
     }
 
     /// Builds the gates of every library cell instance, in source order.
@@ -891,6 +918,7 @@ impl<'a> Parser<'a> {
         for PendingCell {
             instance,
             logic,
+            functions,
             inputs,
             outputs,
         } in std::mem::take(&mut self.pending)
@@ -908,8 +936,8 @@ impl<'a> Parser<'a> {
                 .enumerate()
                 .map(|(index, input)| (input.pin.as_str(), index))
                 .collect();
-            for (output, &net) in logic.outputs.iter().zip(&outputs) {
-                let Some(net) = net else {
+            for ((output, &net), function) in logic.outputs.iter().zip(&outputs).zip(&functions) {
+                let (Some(net), Some(function)) = (net, function) else {
                     continue;
                 };
                 let expansion = Expansion {
@@ -919,7 +947,7 @@ impl<'a> Parser<'a> {
                     index_of: &index_of,
                 };
                 let mut count = 0;
-                self.emit(&expansion, &output.function, net, &mut count)?;
+                self.emit(&expansion, function, net, &mut count)?;
                 self.builder.add_cell_output(instance, &output.pin, net);
             }
         }

@@ -939,6 +939,11 @@ impl Netlist {
             .any(|&internal| internal)
     }
 
+    /// Whether the graph holds a pin of a library cell instance.
+    pub(crate) fn has_library_cells(&self) -> bool {
+        !self.cell_inputs.is_empty() || !self.cell_outputs.is_empty()
+    }
+
     /// Returns the scan cell `cell`.
     pub fn scan_cell(&self, cell: ScanCellId) -> ScanCell {
         ScanCell {

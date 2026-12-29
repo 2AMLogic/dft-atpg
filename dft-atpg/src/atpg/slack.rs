@@ -17,7 +17,11 @@ use crate::json::{self, escaped, Value};
 use crate::sim::LaunchScheme;
 
 /// The `schema` value of the slack coverage report.
-const SCHEMA: &str = "dft-atpg/transition-slack-coverage/2";
+const SCHEMA: &str = "dft-atpg/transition-slack-coverage/1";
+
+/// The `schema` value for a netlist with library cells, whose class entries
+/// also have a `site` member.
+const LIBRARY_SCHEMA: &str = "dft-atpg/transition-slack-coverage/2";
 
 /// Why slack input or a weight parameter was refused.
 #[derive(Clone, Debug, PartialEq)]
@@ -151,7 +155,7 @@ impl std::error::Error for SlackError {}
 /// let report = test_set.slack_report().unwrap();
 /// assert_eq!(report.critical_faults(), 4);
 /// assert_eq!(report.weighted_coverage_pct(), Some(100.0));
-/// assert!(report.json().contains("dft-atpg/transition-slack-coverage/2"));
+/// assert!(report.json().contains("dft-atpg/transition-slack-coverage/1"));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone, Debug, PartialEq)]
@@ -239,19 +243,28 @@ impl<'a> SlackTable<'a> {
     }
 
     /// Annotates both edges of the stem of the net called `name` and of
-    /// every sink pin that reads it.
+    /// every sink pin that reads it and is a fault site. Nothing is written
+    /// when an error is returned.
     ///
     /// # Errors
     ///
     /// Returns [`SlackError::UnknownNet`] for a name the netlist does not
-    /// have and [`SlackError::NonFiniteSlack`] for a slack that is not
+    /// have, [`SlackError::UnknownSite`] for a net inside a library cell
+    /// expansion and [`SlackError::NonFiniteSlack`] for a slack that is not
     /// finite.
     pub fn set_net(&mut self, name: &str, slack_ps: f64) -> Result<(), SlackError> {
         let netlist = self.netlist;
         let net = netlist.net_id(name).ok_or_else(|| SlackError::UnknownNet {
             net: name.to_owned(),
         })?;
-        let pins = netlist.fanout(net).iter().copied().map(FaultSite::Pin);
+        // The stem comes first, so a refusal happens before any write. The
+        // pins of an expansion that read the net are not sites.
+        let pins = netlist
+            .fanout(net)
+            .iter()
+            .copied()
+            .map(FaultSite::Pin)
+            .filter(|&site| netlist.is_fault_site(site));
         for site in std::iter::once(FaultSite::Stem(net)).chain(pins) {
             self.set(site.slow_to_rise(), slack_ps)?;
             self.set(site.slow_to_fall(), slack_ps)?;
@@ -393,6 +406,7 @@ pub struct CriticalClass {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlackReport {
     scheme: LaunchScheme,
+    library_cells: bool,
     weighting: SlackWeighting,
     total_faults: usize,
     annotated_faults: usize,
@@ -422,6 +436,7 @@ impl SlackReport {
     ) -> Self {
         let mut report = Self {
             scheme,
+            library_cells: table.netlist().has_library_cells(),
             weighting,
             total_faults: statuses.len(),
             annotated_faults: 0,
@@ -529,14 +544,19 @@ impl SlackReport {
     /// including the bounded list from [`Self::undetected_critical_classes`].
     /// `undetected_critical_classes_cut` counts those left out. `pin` is
     /// the [`PinId`](crate::fault::PinId) index of a sink pin site, and
-    /// `null` for a stem. `site` is `instance/pin` for the input pin of a
-    /// library cell instance ([`CriticalClass::site`]), and `null`
-    /// otherwise. `untestable` is relative to the `launch_scheme`
+    /// `null` for a stem. For a netlist with library cells the schema is
+    /// `dft-atpg/transition-slack-coverage/2` and each class also has a
+    /// `site` member: [`CriticalClass::site`], or `null`. `untestable` is relative to the `launch_scheme`
     /// with held primary inputs: launch on capture, or launch on shift with
     /// the chains of the stitched design.
     pub fn json(&self) -> String {
         let mut json = String::from("{\n");
-        line(&mut json, format_args!("\"schema\": \"{SCHEMA}\","));
+        let schema = if self.library_cells {
+            LIBRARY_SCHEMA
+        } else {
+            SCHEMA
+        };
+        line(&mut json, format_args!("\"schema\": \"{schema}\","));
         line(
             &mut json,
             format_args!("\"launch_scheme\": \"launch-on-{}\",", self.scheme.name()),
@@ -594,12 +614,17 @@ impl SlackReport {
                     TransitionStatus::Untestable => "untestable",
                     TransitionStatus::Aborted(_) => "aborted",
                 };
-                let site = class.site.as_deref().map_or_else(
-                    || "null".to_owned(),
-                    |site| format!("\"{}\"", escaped(site)),
-                );
+                let site = if self.library_cells {
+                    let name = class.site.as_deref().map_or_else(
+                        || "null".to_owned(),
+                        |site| format!("\"{}\"", escaped(site)),
+                    );
+                    format!("\"site\": {name}, ")
+                } else {
+                    String::new()
+                };
                 format!(
-                    "\n    {{\"net\": \"{}\", \"pin\": {pin}, \"site\": {site}, \
+                    "\n    {{\"net\": \"{}\", \"pin\": {pin}, {site}\
                      \"transition\": \"{}\", \
                      \"slack_ps\": {}, \"status\": \"{status}\", \"faults\": {}}}",
                     escaped(&class.net),
@@ -732,7 +757,7 @@ mod tests {
             cut,
             format!(
                 r#"{{
-  "schema": "dft-atpg/transition-slack-coverage/2",
+  "schema": "dft-atpg/transition-slack-coverage/1",
   "launch_scheme": "launch-on-capture",
   "primary_inputs": "held",
   "threshold_ps": 40,
@@ -747,7 +772,7 @@ mod tests {
   "undetected_critical_classes_total": 2,
   "undetected_critical_classes_cut": 1,
   "undetected_critical_classes": [
-    {{"net": "a\"", "pin": {pin}, "site": null, "transition": "slow_to_fall", "slack_ps": 25, "status": "aborted", "faults": 2}}
+    {{"net": "a\"", "pin": {pin}, "transition": "slow_to_fall", "slack_ps": 25, "status": "aborted", "faults": 2}}
   ]
 }}
 "#

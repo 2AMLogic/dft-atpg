@@ -391,8 +391,9 @@ impl FaultSites {
 /// last in raw order among those at the same level. A fault site keeps
 /// the representative the rules gave it when that is a fault site;
 /// otherwise it takes the fault site that stands for the representative's
-/// class, which has the same tests, or itself when that class has none,
-/// which only a class of constants inside an expansion can.
+/// class, which has the same tests. When that class has none, it takes the
+/// fault site that stands for its own class, so that equivalent sites still
+/// share one target.
 fn project(
     graph: &Netlist,
     sites: &FaultSites,
@@ -417,7 +418,7 @@ fn project(
         }
     }
     let mut mappings = Vec::with_capacity(sites.len());
-    for (index, mapping) in full.iter().enumerate() {
+    for mapping in full {
         if sites.slot(mapping.fault.site).is_none() {
             continue;
         }
@@ -426,7 +427,7 @@ fn project(
         if !is_site(representative) {
             let through = stands[full[representative].equivalence_class.index(num_nets)].0;
             representative = if through == usize::MAX {
-                index
+                stands[class].0
             } else {
                 through
             };

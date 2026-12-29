@@ -231,7 +231,7 @@ fn the_tightest_class_is_targeted_first_and_the_report_says_shift() {
         (1, 1)
     );
     let json = report.json();
-    assert!(json.contains("\"schema\": \"dft-atpg/transition-slack-coverage/2\","));
+    assert!(json.contains("\"schema\": \"dft-atpg/transition-slack-coverage/1\","));
     assert!(json.contains("\"launch_scheme\": \"launch-on-shift\","));
     assert!(!json.contains("launch-on-capture"));
     // The same report collapsed or not, and on a rerun.
