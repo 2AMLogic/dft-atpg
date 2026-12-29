@@ -1,4 +1,4 @@
-//! Bit-parallel three-valued stuck-at fault simulation of a [`Netlist`].
+//! Bit-parallel three-valued fault simulation of a [`Netlist`].
 //!
 //! A [`FaultSimulator`] holds a netlist and a worklist of faults, by
 //! default the representatives [`CollapsedFaults`] retains. Each call to
@@ -42,6 +42,9 @@
 //! fault shows, at every observation pin and for any fault of the netlist:
 //! [`detection_points`](TransitionSimulator::detection_points).
 //!
+//! [`simulate_bridges`] finds the first supplied pattern that detects
+//! each two-net short under wired-AND, wired-OR and both dominant models.
+//!
 //! ```
 //! use dft_atpg::fault::{FaultSite, GateKind, NetlistBuilder};
 //! use dft_atpg::sim::{FaultSimulator, Pattern, Tri};
@@ -71,6 +74,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod bridge;
 mod logic;
 mod shift;
 #[cfg(test)]
@@ -80,7 +84,8 @@ mod transition;
 use std::collections::HashSet;
 use std::fmt;
 
-use crate::fault::{CollapsedFaults, FaultSite, GateId, Netlist, PinId, StuckAtFault};
+use crate::fault::{CollapsedFaults, FaultSite, GateId, NetId, Netlist, PinId, StuckAtFault};
+pub use bridge::{simulate_bridges, BridgeModel, BridgeOutcome, BridgeReport, BridgeTrial};
 pub(crate) use logic::evaluate;
 pub use logic::{Logic, Tri};
 pub(crate) use shift::{check_tests, sources, Source};
@@ -110,10 +115,19 @@ impl Pattern {
     }
 }
 
-/// Why a [`FaultSimulator`] did not simulate a call's patterns.
+/// Why a simulator could not simulate a call's patterns or faults.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SimulationError {
+    /// A bridge needs two distinct net indices in the supplied netlist.
+    InvalidBridgePair {
+        /// Index in the caller's pair list.
+        pair: usize,
+        /// First endpoint as supplied.
+        a: NetId,
+        /// Second endpoint as supplied.
+        b: NetId,
+    },
     /// A pattern does not have one value per combinational input. Nothing
     /// of the call was simulated.
     PatternLength {
@@ -139,6 +153,12 @@ pub enum SimulationError {
 impl fmt::Display for SimulationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            SimulationError::InvalidBridgePair { pair, a, b } => write!(
+                f,
+                "bridge pair {pair} ({}, {}) needs two distinct nets in the netlist",
+                a.index(),
+                b.index()
+            ),
             SimulationError::PatternLength {
                 pattern,
                 expected,
@@ -354,30 +374,8 @@ impl<'a> FaultSimulator<'a> {
     /// Simulates the good circuit and every fault of the worklist on one
     /// batch, then records and drops what the batch detected.
     fn simulate_batch(&mut self, first_pattern: usize, chunk: &[Pattern]) -> BatchReport {
-        let used = u64::MAX >> (64 - chunk.len());
-        self.used = used;
         let netlist = self.netlist;
-        self.good.fill(Logic::UNKNOWN);
-        for (position, &net) in netlist.combinational_inputs().iter().enumerate() {
-            let mut word = Logic::UNKNOWN;
-            for (lane, pattern) in chunk.iter().enumerate() {
-                word.known |= u64::from(pattern.0[position].is_known()) << lane;
-                word.value |= u64::from(pattern.0[position] == Tri::One) << lane;
-            }
-            self.good[net.index()] = word;
-        }
-        for &id in netlist.topological_order() {
-            let gate = netlist.gate(id);
-            gate_inputs(
-                netlist,
-                id,
-                &self.good,
-                None,
-                Logic::UNKNOWN,
-                &mut self.inputs,
-            );
-            self.good[gate.output().index()] = evaluate(gate.kind(), &self.inputs, used);
-        }
+        self.used = simulate_good(netlist, chunk, &mut self.good, &mut self.inputs);
 
         let worklist = self.active.clone();
         let mut detections = Vec::with_capacity(worklist.len());
@@ -498,7 +496,47 @@ impl<'a> FaultSimulator<'a> {
             } else {
                 self.faulty[observed.net.index()]
             };
-            self.points[slot] = good.known & faulty.known & (good.value ^ faulty.value);
+            self.points[slot] = good.differences(faulty);
+        }
+    }
+}
+
+/// Writes every net of the fault-free circuit for one nonempty batch of
+/// up to 64 patterns and returns the mask of occupied lanes.
+fn simulate_good(
+    netlist: &Netlist,
+    chunk: &[Pattern],
+    values: &mut [Logic],
+    inputs: &mut Vec<Logic>,
+) -> u64 {
+    let used = u64::MAX >> (64 - chunk.len());
+    for (position, &net) in netlist.combinational_inputs().iter().enumerate() {
+        let mut word = Logic::UNKNOWN;
+        for (lane, pattern) in chunk.iter().enumerate() {
+            word.known |= u64::from(pattern.0[position].is_known()) << lane;
+            word.value |= u64::from(pattern.0[position] == Tri::One) << lane;
+        }
+        values[net.index()] = word;
+    }
+    propagate_gates(netlist, values, &[], used, inputs);
+    used
+}
+
+/// Evaluates the gates in driver-before-reader order, leaving each held
+/// stem at the value that every reader of the stem must see.
+fn propagate_gates(
+    netlist: &Netlist,
+    values: &mut [Logic],
+    held: &[NetId],
+    used: u64,
+    inputs: &mut Vec<Logic>,
+) {
+    for &id in netlist.topological_order() {
+        let gate = netlist.gate(id);
+        if !held.contains(&gate.output()) {
+            inputs.clear();
+            inputs.extend(gate.inputs().iter().map(|net| values[net.index()]));
+            values[gate.output().index()] = evaluate(gate.kind(), inputs, used);
         }
     }
 }
