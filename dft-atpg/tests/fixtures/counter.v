@@ -1,4 +1,10 @@
 // A 3-bit counter with a count enable, mapped to gate-level cells.
+//
+// Provenance: original construction. A ripple-carry incrementer written by
+// hand: with c0 = en, bit i takes d_i = q_i XOR c_i and passes on
+// c_(i+1) = q_i AND c_i. No expected values are stored; tests/cli.rs
+// compares the command with the library and replays its bench under Icarus
+// Verilog.
 module counter (clk, en, q0, q1, q2);
   input clk, en;
   output q0, q1, q2;

@@ -362,6 +362,19 @@ impl<'a> Testbench<'a> {
         })
     }
 
+    /// Returns the bench of a run that generated no test: it replays
+    /// nothing and passes with 0 comparisons. [`new`](Self::new) refuses an
+    /// empty list, so that a lost one is not taken for this.
+    pub fn without_patterns(stitched: &'a Stitched) -> Self {
+        Self {
+            stitched,
+            patterns: Vec::new(),
+            module: module_name(stitched),
+            prefix: prefix(stitched),
+            load: Load::Serial,
+        }
+    }
+
     /// Returns the name of the module the bench declares, which is never
     /// the name of the design or of one of its ports.
     pub fn module(&self) -> &str {
@@ -441,6 +454,11 @@ impl<'a> Testbench<'a> {
                     self.internal("dut"),
                     kept_shifts.min(shifts)
                 ),
+            );
+        }
+        if self.patterns.is_empty() {
+            out.push_str(
+                "// No test was generated: the bench replays 0 patterns and compares nothing.\n",
             );
         }
         line(&mut out, format_args!("module {};\n", self.module));

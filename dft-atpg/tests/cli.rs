@@ -115,20 +115,26 @@ fn check_mode(mode: &str, option: Option<&str>) {
     assert_eq!(stil.contains("Call \"launch_capture\""), mode == "loc");
     assert_eq!(stil.contains("Call \"shift_launch\""), mode == "los");
 
+    replay(&scratch, &first, "pass:");
+}
+
+/// Replays the bench in `out` under Icarus Verilog, where it is installed,
+/// and expects `report` of it.
+fn replay(scratch: &Scratch, out: &Path, report: &str) {
     if oracle::available("iverilog") && oracle::available("vvp") {
         let replay = scratch.0.join("replay");
         let compile = Command::new("iverilog")
             .arg("-o")
             .arg(&replay)
-            .arg(first.join("stitched.v"))
-            .arg(first.join("testbench.v"))
+            .arg(out.join("stitched.v"))
+            .arg(out.join("testbench.v"))
             .output()
             .unwrap();
         assert!(compile.status.success(), "{compile:?}");
         let simulation = Command::new("vvp").arg("-N").arg(&replay).output().unwrap();
         assert!(simulation.status.success(), "{simulation:?}");
         assert!(
-            String::from_utf8_lossy(&simulation.stdout).contains("pass:"),
+            String::from_utf8_lossy(&simulation.stdout).contains(report),
             "{simulation:?}"
         );
     }
@@ -218,5 +224,87 @@ fn a_write_failure_part_way_restores_the_directory() {
     );
     for name in ["coverage.json", "patterns.stil", "stitched.v"] {
         assert_eq!(read(&out, name), "earlier");
+    }
+}
+
+/// Provenance: original construction. A flip-flop clocked and fed by one
+/// net, with and without a buffer reading that net; no expected values.
+#[test]
+fn capturing_the_clock_is_bad_input() {
+    let direct = "module m (clk, q);\n input clk;\n output q;\n\
+                  DFF a (.C(clk), .D(clk), .Q(q));\nendmodule\n";
+    let read = "module m (clk, q, y);\n input clk;\n output q, y;\n\
+                \\$_BUF_ b (.A(clk), .Y(y));\n DFF a (.C(clk), .D(clk), .Q(q));\nendmodule\n";
+    let buffered = "module m (clk, q);\n input clk;\n output q;\n wire d;\n\
+                    \\$_BUF_ b (.A(clk), .Y(d));\n DFF a (.C(clk), .D(d), .Q(q));\nendmodule\n";
+    for (name, source) in [("direct", direct), ("read", read), ("buffered", buffered)] {
+        for mode in [None, Some("loc"), Some("los")] {
+            let name = format!("clock-{name}-{}", mode.unwrap_or("stuck-at"));
+            check_failure(&name, source, "1", mode, 3);
+        }
+    }
+}
+
+/// Provenance: original construction. A flip-flop that holds its state has
+/// no transition under launch on capture, so it has no detectable
+/// transition fault.
+#[test]
+fn a_run_without_a_test_still_reports_coverage() {
+    let source = "module m (clk, q);\n input clk;\n output q;\n\
+                  DFF a (.C(clk), .D(q), .Q(q));\nendmodule\n";
+    let scratch = Scratch::new("no-test");
+    let input = scratch.file("hold.v", source);
+    let out = scratch.0.join("out");
+    let output = run("1", Some("loc"), &input, &out);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(names(&out), ARTIFACTS);
+
+    let Ok(ParsedModule::Sequential(design)) = parse_structural_module(source) else {
+        panic!("the module is sequential");
+    };
+    let coverage = TransitionFlow::new(design.netlist()).run();
+    assert!(coverage.patterns().is_empty());
+    assert_eq!(read(&out, "coverage.json"), coverage.coverage_json());
+    let stil = read(&out, "patterns.stil");
+    assert!(stil.contains("this document has 0 patterns"));
+    assert!(!stil.contains("PatternBurst") && !stil.contains("Pattern \""));
+    assert!(read(&out, "testbench.v").contains("replays 0 patterns"));
+    replay(&scratch, &out, "pass: 0 patterns, 0 comparisons");
+}
+
+/// Writers of different designs into one directory leave the files of one.
+#[test]
+fn overlapping_writers_leave_one_run() {
+    let other = "module m (clk, a, q);\n input clk, a;\n output q;\n wire d;\n\
+                 \\$_NOT_ n (.A(a), .Y(d));\n DFF f (.C(clk), .D(d), .Q(q));\nendmodule\n";
+    let scratch = Scratch::new("overlap");
+    let inputs = [
+        scratch.file("counter.v", COUNTER),
+        scratch.file("other.v", other),
+    ];
+    let set = |dir: &Path| ARTIFACTS.map(|name| read(dir, name));
+    let alone = [0, 1].map(|which| {
+        let out = scratch.0.join(format!("alone-{which}"));
+        assert!(run("1", None, &inputs[which], &out).status.success());
+        set(&out)
+    });
+
+    let shared = scratch.0.join("shared");
+    for _ in 0..10 {
+        let writers: Vec<_> = (0..8)
+            .map(|writer| {
+                Command::new(env!("CARGO_BIN_EXE_dft-atpg"))
+                    .args(["--chains", "1", "--out-dir"])
+                    .arg(&shared)
+                    .arg(&inputs[writer % 2])
+                    .spawn()
+                    .expect("the binary runs")
+            })
+            .collect();
+        for mut writer in writers {
+            assert!(writer.wait().unwrap().success());
+        }
+        assert_eq!(names(&shared), ARTIFACTS);
+        assert!(alone.contains(&set(&shared)));
     }
 }

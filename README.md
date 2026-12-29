@@ -78,7 +78,11 @@ vvp -N replay
 launch on capture) or `los` (transition delay, launch on shift). Every mode
 writes the same five files; `patterns.stil` and `testbench.v` hold its launch
 sequence and `coverage.json` its fault model's counts. `loc` and `los` take no
-flip-flop with a reset, and `loc` takes no logic that reads the clock.
+flip-flop with a reset, and no logic or output that reads the clock. No mode takes
+a flip-flop whose data or reset the clock reaches, directly or through logic.
+
+A run that finds no detectable fault succeeds: `coverage.json` reports it, and
+`patterns.stil` and `testbench.v` state that they hold 0 patterns.
 
 ### Supported input
 
@@ -104,7 +108,7 @@ names (no vectors, escaped names or constants, and no net called `scan_in`,
 |---|---|
 | 0 | success |
 | 2 | invalid command line |
-| 3 | bad input: unreadable or malformed source, `DFT_SCAN` cuts in place of flip-flops, a design the chosen mode does not take, or one with no detectable fault |
+| 3 | bad input: unreadable or malformed source, `DFT_SCAN` cuts in place of flip-flops, or a design the chosen mode does not take |
 | 4 | scan design-rule check rejected the design (including a module with no flip-flop) |
 | 5 | an output could not be written |
 

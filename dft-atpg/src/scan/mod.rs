@@ -138,6 +138,7 @@ mod stitch;
 mod tests;
 mod verilog;
 
+pub use capture::CaptureError;
 pub use design::{Clock, ClockEdge, Design, DesignBuilder, FlipFlop, Reset};
 pub use drc::{Diagnostic, Diagnostics, MAX_REPORTED_DIAGNOSTICS};
 pub use reader::{parse_structural_module, ParsedModule};

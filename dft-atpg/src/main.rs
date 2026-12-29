@@ -14,6 +14,7 @@ use dft_atpg::atpg::{Flow, ShiftFlow, TransitionFlow};
 use dft_atpg::export::{
     launch_on_capture, launch_on_shift, single_capture, Pattern, Stil, Testbench,
 };
+use dft_atpg::fault::Netlist;
 use dft_atpg::scan::{parse_structural_module, Design, ParsedModule, Stitched};
 use dft_atpg::sim::{LaunchOnShiftSimulator, TransitionSimulator};
 
@@ -167,14 +168,14 @@ fn generate(
     mode: Mode,
     design: &Design,
     stitched: &Stitched,
+    capture: &Netlist,
 ) -> Result<(Vec<Pattern>, String), Failure> {
     let input = |error: &dyn fmt::Display| Failure::Input(error.to_string());
     match mode {
         Mode::StuckAt => {
-            let capture = stitched.capture_netlist().map_err(|e| input(&e))?;
-            let tests = Flow::new(&capture).run();
+            let tests = Flow::new(capture).run();
             Ok((
-                single_capture(stitched, &capture, tests.patterns()),
+                single_capture(stitched, capture, tests.patterns()),
                 tests.coverage_json(),
             ))
         }
@@ -237,19 +238,27 @@ fn run(options: &Options) -> Result<(), Failure> {
     let stitched = design
         .stitch(options.chains)
         .map_err(|diagnostics| Failure::Drc(diagnostics.to_string().trim_end().to_owned()))?;
-    let (patterns, coverage) = generate(options.mode, &design, &stitched)?;
-    if patterns.is_empty() {
-        return Err(Failure::Input(
-            "the design has no detectable fault in this mode, so there is no test to replay"
-                .to_owned(),
-        ));
-    }
-    let stil = Stil::new(&stitched, patterns.clone())
-        .map_err(|error| Failure::Input(error.to_string()))?
-        .stil();
-    let testbench = Testbench::new(&stitched, patterns)
-        .map_err(|error| Failure::Input(error.to_string()))?
-        .verilog();
+    // Every mode models the clock apart from the data, so a design that
+    // captures its clock is refused before any test is generated.
+    let capture = stitched
+        .capture_netlist()
+        .map_err(|error| Failure::Input(error.to_string()))?;
+    let (patterns, coverage) = generate(options.mode, &design, &stitched, &capture)?;
+    // A run can find no detectable fault. Its coverage is still a result,
+    // and both replay formats then say that they hold no test.
+    let input = |error: &dyn fmt::Display| Failure::Input(error.to_string());
+    let (stil, testbench) = if patterns.is_empty() {
+        (
+            Stil::without_patterns(&stitched).map_err(|e| input(&e))?,
+            Testbench::without_patterns(&stitched),
+        )
+    } else {
+        (
+            Stil::new(&stitched, patterns.clone()).map_err(|e| input(&e))?,
+            Testbench::new(&stitched, patterns).map_err(|e| input(&e))?,
+        )
+    };
+    let (stil, testbench) = (stil.stil(), testbench.verilog());
     output::write_all(
         &options.out_dir,
         &options.input,
