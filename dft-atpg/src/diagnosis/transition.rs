@@ -329,7 +329,9 @@ impl<'a> TransitionDiagnoser<'a> {
         tests: &'a [ShiftPattern],
         chains: &ChainOrder,
     ) -> Result<Self, SetupError> {
-        let simulator = LaunchOnShiftSimulator::new(design, stitched).map_err(SetupError::Shift)?;
+        // An empty worklist: the diagnoser walks each class itself.
+        let simulator =
+            LaunchOnShiftSimulator::with_faults(design, stitched, []).map_err(SetupError::Shift)?;
         simulator.check(tests).map_err(SetupError::Pattern)?;
         Self::assemble(Frames::Shift { simulator, tests }, chains)
     }
@@ -444,4 +446,49 @@ pub(super) fn transition_classes(
             .iter()
             .map(|mapping| (mapping.representative, mapping.fault)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diagnosis::{Failure, Observation};
+    use crate::scan::{Clock, DesignBuilder, Reset};
+    use crate::sim::Tri;
+
+    #[test]
+    fn shift_dictionary_predicts_without_a_raw_fault_worklist() {
+        // Provenance: original construction. A one-cell chain shifts Q
+        // from zero to one. A slow rise leaves zero on its capture input.
+        let mut builder = DesignBuilder::new("hold");
+        let clk = builder.net("clk");
+        builder.add_primary_input(clk);
+        let q = builder.net("q");
+        builder.add_flip_flop("bit", q, q, Clock::rising(clk), Reset::None);
+        let design = builder.build().unwrap();
+        let stitched = design.stitch(1).unwrap();
+        let order = ChainOrder::from_stitched(&design, &stitched).unwrap();
+        let patterns =
+            [ShiftPattern::new(Pattern::new([Tri::Zero, Tri::One])).with_pushed_out([Tri::Zero])];
+        let mut diagnoser =
+            TransitionDiagnoser::on_shift(&design, &stitched, &patterns, &order).unwrap();
+        let dictionary = diagnoser.dictionary().unwrap();
+        let Frames::Shift { simulator, .. } = &diagnoser.frames else {
+            unreachable!();
+        };
+        assert!(simulator.undetected().is_empty());
+        assert!(simulator.detections().is_empty());
+
+        let log = FailureLog {
+            applied: vec![0],
+            failures: vec![Failure {
+                pattern: 0,
+                observation: Observation::Scan {
+                    chain: 0,
+                    position: 0,
+                },
+            }],
+            cut_after: None,
+        };
+        assert!(dictionary.diagnose(&log, 1).unwrap().exact() > 0);
+    }
 }
