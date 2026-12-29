@@ -10,8 +10,28 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-29
+
+- **PR #130**: Add precomputed fault dictionaries for stuck-at and transition diagnosis
+- **Issue #129** (closed): Add precomputed fault dictionary construction, serialization, and failure-log lookup for stuck-at and transition diagnosis
+
+### 2026-12-28
+
+- **PR #131**: Slack-weighted transition fault ordering and coverage for launch on capture
+- **PR #127**: refactor(export): build transition replay patterns from netlist indexes
+- **PR #125**: feat(export): write a parallel-load scan testbench beside the serial one
+- **PR #124**: feat(export): write launch-on-shift tests to STIL
+- **PR #123**: diagnosis: rank transition fault classes from the failures of an at-speed test
+- **Issue #128** (closed): Add timing-slack-weighted transition fault prioritization and small-delay coverage reporting
+- **Issue #122** (closed): Use indexed netlist data to build transition replay patterns
+- **Issue #121** (closed): Write a parallel-load scan testbench beside the serial one
+- **Issue #118** (closed): Write launch-on-shift transition tests to STIL
+- **Issue #119** (closed): Rank candidate transition faults from the failing responses of an at-speed test
+
 ### 2026-12-27
 
+- **PR #115**: feat(export): replay launch-on-shift tests as a self-checking Verilog bench
+- **Issue #113** (closed): Export launch-on-shift tests as a self-checking testbench and replay them in Icarus Verilog
 - **PR #116**: fault: collapse equivalent transition faults
 - **PR #111**: refactor(atpg): reuse the validated chain mapping in launch-on-shift replay
 - **PR #109**: feat(export): write scan patterns as IEEE 1450 STIL
