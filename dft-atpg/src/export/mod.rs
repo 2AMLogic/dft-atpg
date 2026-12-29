@@ -58,6 +58,11 @@
 //! bench and returns [`PatternError::NoKeptShifts`] for a
 //! [`Load::Parallel`] that keeps no shift cycle.
 //!
+//! # Stuck-at
+//!
+//! [`single_capture`] builds the patterns of one capture edge from patterns of
+//! [`Stitched::capture_netlist`](crate::scan::Stitched::capture_netlist).
+//!
 //! # Launch on capture
 //!
 //! A transition test loads a state, clocks the design once to launch
@@ -278,11 +283,13 @@
 //! [`scan`]: crate::scan
 
 mod launch;
+mod single;
 mod stil;
 mod testbench;
 #[cfg(test)]
 mod tests;
 
 pub use launch::{launch_on_capture, launch_on_shift, LaunchError};
+pub use single::single_capture;
 pub use stil::{Stil, StilError};
 pub use testbench::{Capture, Expect, Load, Pattern, PatternError, Testbench};
