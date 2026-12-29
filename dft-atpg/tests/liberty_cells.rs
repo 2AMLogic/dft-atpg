@@ -12,7 +12,9 @@
 use std::collections::{BTreeSet, HashMap};
 
 use dft_atpg::atpg::{SlackTable, SlackWeighting, TransitionFlow, TwoFrame};
-use dft_atpg::diagnosis::{ChainOrder, Diagnoser, Failure, FailureLog, Observation};
+use dft_atpg::diagnosis::{
+    ChainOrder, Diagnoser, Failure, FailureLog, Observation, TransitionDiagnoser,
+};
 use dft_atpg::fault::liberty::Library;
 use dft_atpg::fault::{
     transition_faults, CollapsedFaults, CollapsedTransitionFaults, FaultSite, GateKind, Netlist,
@@ -1320,6 +1322,46 @@ fn reports_name_the_cell_output_on_a_stem() {
     assert!(first.equivalent_faults.contains(&fault));
     let json = diagnosis.json();
     assert!(json.contains(r#""net": "y", "driver": "u1/Y""#), "{json}");
+    assert!(
+        json.contains(r#""schema": "dft-atpg/diagnosis/2","#),
+        "{json}"
+    );
+}
+
+#[test]
+fn the_transition_diagnosis_of_a_cell_netlist_has_its_own_schema() {
+    // Provenance: original construction.
+    // At `q = 0` frame 1 holds `d = 1` and frame 2, with the captured
+    // state, `d = 0`.
+    let netlist = library()
+        .parse_verilog(
+            "module m(d); output d; wire q; DFT_SCAN ff (.D(d), .Q(q)); \
+             INV u1 (.A(q), .Y(d)); endmodule",
+        )
+        .unwrap();
+    let d = netlist.net_id("d").unwrap();
+    let patterns = every_pattern(1);
+    let failures = FailureLog {
+        applied: (0..2).collect(),
+        failures: vec![Failure {
+            pattern: 0,
+            observation: Observation::Output { index: 0 },
+        }],
+        cut_after: None,
+    };
+    let chains = ChainOrder::new(vec![]);
+    let mut diagnoser = TransitionDiagnoser::on_capture(&netlist, &patterns, &chains).unwrap();
+    let diagnosis = diagnoser.diagnose(&failures, usize::MAX).unwrap();
+    let first = diagnosis.ranked().first().expect("a candidate");
+    assert!(first
+        .equivalent_faults
+        .contains(&FaultSite::Stem(d).slow_to_fall()));
+    let json = diagnosis.json();
+    assert!(json.contains(r#""net": "d", "driver": "u1/Y""#), "{json}");
+    assert!(
+        json.contains(r#""schema": "dft-atpg/diagnosis/transition/2","#),
+        "{json}"
+    );
 }
 
 #[test]

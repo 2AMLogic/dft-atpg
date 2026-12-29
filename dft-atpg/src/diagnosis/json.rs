@@ -7,8 +7,8 @@ use crate::fault::{FaultSite, NetId, Netlist, PinId, StuckAtFault, TransitionFau
 use crate::json::escaped;
 
 use super::{
-    transition::SCHEMA as TRANSITION_SCHEMA, Candidate, Diagnosis, TransitionCandidate,
-    TransitionDiagnosis, SCHEMA,
+    transition::{LIBRARY_SCHEMA as TRANSITION_LIBRARY_SCHEMA, SCHEMA as TRANSITION_SCHEMA},
+    Candidate, Diagnosis, TransitionCandidate, TransitionDiagnosis, LIBRARY_SCHEMA, SCHEMA,
 };
 
 /// Returns the comma that follows the entry at `index` of `len`.
@@ -182,7 +182,12 @@ fn write_ranked<C: Ranked>(
 pub(super) fn write(diagnosis: &Diagnosis<'_>) -> String {
     let netlist = diagnosis.netlist;
     let mut json = String::from("{\n");
-    line(&mut json, 1, &format!("\"schema\": \"{SCHEMA}\","));
+    let schema = if netlist.has_library_cells() {
+        LIBRARY_SCHEMA
+    } else {
+        SCHEMA
+    };
+    line(&mut json, 1, &format!("\"schema\": \"{schema}\","));
     line(
         &mut json,
         1,
@@ -213,11 +218,12 @@ pub(super) fn write(diagnosis: &Diagnosis<'_>) -> String {
 pub(super) fn write_transition(diagnosis: &TransitionDiagnosis<'_>) -> String {
     let netlist = diagnosis.netlist;
     let mut json = String::from("{\n");
-    line(
-        &mut json,
-        1,
-        &format!("\"schema\": \"{TRANSITION_SCHEMA}\","),
-    );
+    let schema = if netlist.has_library_cells() {
+        TRANSITION_LIBRARY_SCHEMA
+    } else {
+        TRANSITION_SCHEMA
+    };
+    line(&mut json, 1, &format!("\"schema\": \"{schema}\","));
     line(&mut json, 1, "\"fault_model\": \"transition\",");
     line(
         &mut json,

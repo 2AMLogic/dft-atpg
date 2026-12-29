@@ -43,6 +43,12 @@
 //! edge it delays, `slow_to_rise` or `slow_to_fall`; a class that crosses
 //! an inverter lists both.
 //!
+//! The schema is `dft-atpg/diagnosis/transition/1`. For a netlist with
+//! library cells it is `dft-atpg/diagnosis/transition/2`, under which a
+//! stem fault on a net that a cell output drives also has `driver`, that
+//! pin as `instance/pin`, and the `reader` of a cell input pin is
+//! `instance/pin` too.
+//!
 //! ```
 //! use dft_atpg::diagnosis::{ChainOrder, Failure, FailureLog, Observation, TransitionDiagnoser};
 //! use dft_atpg::fault::{FaultSite, GateKind, NetlistBuilder, ScanCellId, Transition};
@@ -108,6 +114,10 @@ use super::{
 /// The `schema` value of every transition diagnosis. It names the members
 /// of the JSON; a change to them is a change to this value.
 pub(super) const SCHEMA: &str = "dft-atpg/diagnosis/transition/1";
+
+/// The `schema` value for a netlist with library cells, whose stem faults
+/// can have a `driver` member and whose `reader` can name a cell pin.
+pub(super) const LIBRARY_SCHEMA: &str = "dft-atpg/diagnosis/transition/2";
 
 /// One ranked equivalence class of transition faults.
 #[derive(Clone, Debug, PartialEq, Eq)]
