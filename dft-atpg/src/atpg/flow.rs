@@ -169,7 +169,7 @@ impl<'a> Flow<'a> {
                     let cube = if self.compaction {
                         cubes.add(test)
                     } else {
-                        cubes.add_complete(test, self.fill)
+                        cubes.add_complete(&test, self.fill)
                     };
                     verdicts[index] = match simulator.simulate(slice::from_ref(cubes.get(cube))) {
                         Ok(_) if simulator.detected(fault) => None,
@@ -282,8 +282,9 @@ impl TestSet {
     }
 }
 
-/// Counters of one [`Flow::run`] or
-/// [`TransitionFlow::run`](super::TransitionFlow::run).
+/// Counters of one [`Flow::run`],
+/// [`TransitionFlow::run`](super::TransitionFlow::run) or
+/// [`ShiftFlow::run`](super::ShiftFlow::run).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
     /// Faults the generator was asked about: the representatives for a
@@ -292,9 +293,10 @@ pub struct Counters {
     /// for an uncollapsed one. A fault that a pattern before its turn
     /// definitely detects is never asked.
     pub targets: usize,
-    /// Test cubes before compaction: one per test the generator returned
-    /// that no open cube could take. Without compaction every test is a
-    /// cube of its own, and the cubes are the patterns.
+    /// Test cubes submitted to the reverse pass that produced the final
+    /// patterns. This can include filled tests and merged alternatives in
+    /// a [`ShiftFlow`](super::ShiftFlow). Without compaction the cubes
+    /// are the patterns.
     pub cubes: usize,
     /// The counters of the generator over the `targets` it was given.
     pub generator: Statistics,
