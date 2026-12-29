@@ -385,7 +385,7 @@ impl FaultSites {
 ///
 /// A class keeps as the member its sites are equal to the fault site
 /// of the class farthest downstream, by the level of its net, and the
-/// first in raw order among those at the same level. A fault site keeps
+/// last in raw order among those at the same level. A fault site keeps
 /// the representative the rules gave it when that is a fault site;
 /// otherwise it takes the fault site that stands for the representative's
 /// class, which has the same tests, or itself when that class has none,

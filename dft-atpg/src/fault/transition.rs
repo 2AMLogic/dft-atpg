@@ -314,7 +314,7 @@ impl CollapsedTransitionFaults {
 /// the tests of its representative. A fault site whose representative is
 /// internal takes instead, of the fault sites whose representative is the
 /// same, which are in that class, the one farthest downstream by the
-/// level of its net, and the first in raw order among those at the same
+/// level of its net, and the last in raw order among those at the same
 /// level, or itself when there is none.
 fn project(
     graph: &Netlist,

@@ -11,6 +11,7 @@
 
 use std::collections::BTreeSet;
 
+use dft_atpg::atpg::{SlackTable, SlackWeighting, TransitionFlow};
 use dft_atpg::diagnosis::{ChainOrder, Diagnoser, Failure, FailureLog, Observation};
 use dft_atpg::fault::liberty::Library;
 use dft_atpg::fault::{
@@ -1064,5 +1065,48 @@ fn a_primitive_netlist_is_unchanged_by_a_library() {
     assert_eq!(
         with.fault_sites().count(),
         with.num_nets() + with.num_pins()
+    );
+}
+
+#[test]
+fn the_slack_report_names_a_cell_pin_by_instance_and_pin() {
+    // Provenance: original construction. B of u1 is 0, so nothing on
+    // u1/A is testable and its critical class is listed.
+    let netlist = library()
+        .parse_verilog(
+            r"
+        module m(a, b, y, z);
+        input a, b; output y, z;
+        AND2 u1 (.A(a), .B(1'b0), .Y(y));
+        AND2 u2 (.A(a), .B(b), .Y(z));
+        endmodule
+    ",
+        )
+        .unwrap();
+    let site = pin_fault(&netlist, "u1", "A", false).site;
+    let FaultSite::Pin(pin) = site else {
+        unreachable!()
+    };
+    let mut table = SlackTable::new(&netlist);
+    table.set(site.slow_to_rise(), -2.0).unwrap();
+    let stem = FaultSite::Stem(netlist.net_id("a").unwrap());
+    table.set(stem.slow_to_rise(), -1.0).unwrap();
+    let weighting = SlackWeighting::new(0.0, 100.0).unwrap();
+    let set = TransitionFlow::new(&netlist)
+        .slack(table, weighting, 8)
+        .run();
+    let report = set.slack_report().expect("slack was given");
+    let sites: Vec<_> = report
+        .undetected_critical_classes()
+        .iter()
+        .map(|class| class.site.as_deref())
+        .collect();
+    assert_eq!(sites, [Some("u1/A"), None]);
+    let json = report.json();
+    let named = format!(r#""net": "a", "pin": {}, "site": "u1/A""#, pin.index());
+    assert!(json.contains(&named), "{json}");
+    assert!(
+        json.contains(r#""net": "a", "pin": null, "site": null"#),
+        "{json}"
     );
 }

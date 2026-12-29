@@ -17,7 +17,7 @@ use crate::json::{self, escaped, Value};
 use crate::sim::LaunchScheme;
 
 /// The `schema` value of the slack coverage report.
-const SCHEMA: &str = "dft-atpg/transition-slack-coverage/1";
+const SCHEMA: &str = "dft-atpg/transition-slack-coverage/2";
 
 /// Why slack input or a weight parameter was refused.
 #[derive(Clone, Debug, PartialEq)]
@@ -151,7 +151,7 @@ impl std::error::Error for SlackError {}
 /// let report = test_set.slack_report().unwrap();
 /// assert_eq!(report.critical_faults(), 4);
 /// assert_eq!(report.weighted_coverage_pct(), Some(100.0));
-/// assert!(report.json().contains("dft-atpg/transition-slack-coverage/1"));
+/// assert!(report.json().contains("dft-atpg/transition-slack-coverage/2"));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone, Debug, PartialEq)]
@@ -531,7 +531,9 @@ impl SlackReport {
     /// including the bounded list from [`Self::undetected_critical_classes`].
     /// `undetected_critical_classes_cut` counts those left out. `pin` is
     /// the [`PinId`](crate::fault::PinId) index of a sink pin site, and
-    /// `null` for a stem. `untestable` is relative to the `launch_scheme`
+    /// `null` for a stem. `site` is `instance/pin` for the input pin of a
+    /// library cell instance ([`CriticalClass::site`]), and `null`
+    /// otherwise. `untestable` is relative to the `launch_scheme`
     /// with held primary inputs: launch on capture, or launch on shift with
     /// the chains of the stitched design.
     pub fn json(&self) -> String {
@@ -594,8 +596,13 @@ impl SlackReport {
                     TransitionStatus::Untestable => "untestable",
                     TransitionStatus::Aborted(_) => "aborted",
                 };
+                let site = class.site.as_deref().map_or_else(
+                    || "null".to_owned(),
+                    |site| format!("\"{}\"", escaped(site)),
+                );
                 format!(
-                    "\n    {{\"net\": \"{}\", \"pin\": {pin}, \"transition\": \"{}\", \
+                    "\n    {{\"net\": \"{}\", \"pin\": {pin}, \"site\": {site}, \
+                     \"transition\": \"{}\", \
                      \"slack_ps\": {}, \"status\": \"{status}\", \"faults\": {}}}",
                     escaped(&class.net),
                     class.representative.transition.name(),
@@ -727,7 +734,7 @@ mod tests {
             cut,
             format!(
                 r#"{{
-  "schema": "dft-atpg/transition-slack-coverage/1",
+  "schema": "dft-atpg/transition-slack-coverage/2",
   "launch_scheme": "launch-on-capture",
   "primary_inputs": "held",
   "threshold_ps": 40,
@@ -742,7 +749,7 @@ mod tests {
   "undetected_critical_classes_total": 2,
   "undetected_critical_classes_cut": 1,
   "undetected_critical_classes": [
-    {{"net": "a\"", "pin": {pin}, "transition": "slow_to_fall", "slack_ps": 25, "status": "aborted", "faults": 2}}
+    {{"net": "a\"", "pin": {pin}, "site": null, "transition": "slow_to_fall", "slack_ps": 25, "status": "aborted", "faults": 2}}
   ]
 }}
 "#

@@ -67,7 +67,8 @@
 //! Use `CELL instance (.pin(signal), ...);` with each pin exactly once, in
 //! any order. The cell type must differ from the enclosing module name.
 //! Every pin takes a signal one bit wide, and an output pin one without
-//! constants.
+//! constants. A primitive connects its output; a library cell
+//! ([`parse_verilog_with_library`]) may leave an output unconnected.
 //!
 //! | Cell | Escaped Yosys cell | Input pins in graph order | Output |
 //! |---|---|---|---|

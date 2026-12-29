@@ -128,16 +128,20 @@
 //!
 //! [`fault`]: crate::fault
 
+mod capture;
 mod design;
 mod drc;
 mod json;
+mod reader;
 mod stitch;
 #[cfg(test)]
 mod tests;
 mod verilog;
 
+pub use capture::CaptureError;
 pub use design::{Clock, ClockEdge, Design, DesignBuilder, FlipFlop, Reset};
 pub use drc::{Diagnostic, Diagnostics, MAX_REPORTED_DIAGNOSTICS};
+pub use reader::{parse_structural_module, ParsedModule};
 pub use stitch::{Chain, ChainMap, Stitched};
 
 /// The name of the scan input port of a stitched design, a vector of one
