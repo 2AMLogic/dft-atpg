@@ -69,8 +69,11 @@ test, launch on capture or on shift, against the failures a tester saw and
 ranked. #128 orders the launch-on-capture targets by setup slack, from
 `chronos` guidance or per site and edge, and reports slack-weighted
 transition coverage
-([`dft-atpg/src/atpg/slack.rs`](dft-atpg/src/atpg/slack.rs)). Launch on
-shift has no flow yet, so no slack weighting either.
+([`dft-atpg/src/atpg/slack.rs`](dft-atpg/src/atpg/slack.rs)). #134 runs
+launch on shift over every transition fault of a design, with fault
+dropping, compaction over the load and the pushed-out bits, and the same
+slack ordering and coverage report
+([`dft-atpg/src/atpg/shift.rs`](dft-atpg/src/atpg/shift.rs)).
 
 ## Now
 
@@ -115,13 +118,6 @@ Then milestone 2 (#2), stuck-at ATPG:
   - Milestone 3's check of non-scan equivalence through
     `formal-lec`-compatible miters. #13 tests behaviour with scan disabled by
     simulation on a fixture.
-  - Milestone 4, started by #53 (transition faults and launch-on-capture
-    two-frame fault simulation), #67 (launch-on-capture test generation),
-    #72 (launch-on-shift simulation), #106 (launch-on-shift test
-    generation), #113 (launch-on-shift testbench export), #114
-    (transition fault collapsing) and #118 (launch on shift in the STIL
-    writer): slack weighting of launch on shift, which needs a
-    launch-on-shift flow first.
   - Milestone 5's IEEE 1450 STIL export, parallel-load scan testbenches, the
     `iapyx` oracle run, and the rest of the fault dictionary / backtrace
     diagnosis: #69 ranks stuck-at classes from a failure log, #119 ranks

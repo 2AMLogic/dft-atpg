@@ -83,7 +83,7 @@ use std::fmt;
 use crate::fault::{CollapsedFaults, FaultSite, GateId, Netlist, PinId, StuckAtFault};
 pub(crate) use logic::evaluate;
 pub use logic::{Logic, Tri};
-pub(crate) use shift::{sources, Source};
+pub(crate) use shift::{check_tests, sources, Source};
 pub use shift::{
     LaunchOnShiftBatchReport, LaunchOnShiftError, LaunchOnShiftSimulator, ShiftPattern,
 };

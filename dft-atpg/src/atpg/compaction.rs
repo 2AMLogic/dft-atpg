@@ -40,12 +40,26 @@
 //! it. Those patterns are kept, in their original order. A kept pattern
 //! detects a fault no later pattern detects, and the kept list detects
 //! exactly what the whole list does.
+//!
+//! # Launch on shift
+//!
+//! A [`ShiftPattern`] cube is the load with the primary inputs and the
+//! pushed-out bit of each chain. Merging and filling treat the two as one
+//! vector, the load first, and an empty list of pushed-out bits is all X.
+//! [`compact_shifts`] is the reverse-order compaction over the
+//! [`LaunchOnShiftSimulator`].
 
 #[cfg(test)]
 mod tests;
 
+use std::fmt;
+
 use crate::fault::Netlist;
-use crate::sim::{FaultSimulator, Pattern, SimulationError, TransitionSimulator, Tri};
+use crate::scan::{Design, Stitched};
+use crate::sim::{
+    check_tests, FaultSimulator, LaunchOnShiftError, LaunchOnShiftSimulator, Pattern, ShiftPattern,
+    SimulationError, TransitionSimulator, Tri,
+};
 
 /// How a cube that still holds X values is completed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,15 +126,70 @@ pub(super) fn compact_transitions(
     Ok(keep_reversed(patterns, detecting))
 }
 
+/// Why [`compact_shifts`] compacted nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CompactShiftsError {
+    /// The design and the chain map cannot be simulated.
+    LaunchOnShift(LaunchOnShiftError),
+    /// A test does not fit the design. The index it names is the test's
+    /// position in the list given.
+    Simulation(SimulationError),
+}
+
+impl fmt::Display for CompactShiftsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CompactShiftsError::LaunchOnShift(error) => error.fmt(f),
+            CompactShiftsError::Simulation(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for CompactShiftsError {}
+
+/// [`compact`] for launch on shift: returns the tests of `tests` that are
+/// the last to detect some transition fault of the netlist of `design`,
+/// with the chains of `stitched`, in their original order. The result
+/// detects exactly what `tests` detect. It need not be a smallest such set.
+/// The kept tests are returned as given, X values included.
+///
+/// # Errors
+///
+/// Returns what [`LaunchOnShiftSimulator::new`] refuses, and the
+/// [`SimulationError`] of [`LaunchOnShiftSimulator::simulate`] for a test
+/// that does not fit the design.
+pub fn compact_shifts(
+    design: &Design,
+    stitched: &Stitched,
+    tests: &[ShiftPattern],
+) -> Result<Vec<ShiftPattern>, CompactShiftsError> {
+    let mut simulator =
+        LaunchOnShiftSimulator::new(design, stitched).map_err(CompactShiftsError::LaunchOnShift)?;
+    check_tests(design.netlist(), stitched.chain_map().num_chains(), tests)
+        .map_err(CompactShiftsError::Simulation)?;
+    keep_last_shifts(&mut simulator, tests).map_err(CompactShiftsError::Simulation)
+}
+
+/// The reverse-order compaction of `tests` on `simulator`, which must be
+/// fresh and hold the faults whose detection is to be kept.
+pub(super) fn keep_last_shifts(
+    simulator: &mut LaunchOnShiftSimulator<'_>,
+    tests: &[ShiftPattern],
+) -> Result<Vec<ShiftPattern>, SimulationError> {
+    simulator.simulate(&reversed(tests))?;
+    let detecting = simulator.detections().iter().map(|hit| hit.pattern);
+    Ok(keep_reversed(tests, detecting))
+}
+
 /// The patterns from the last to the first, which a simulator takes in
 /// batches of 64.
-fn reversed(patterns: &[Pattern]) -> Vec<Pattern> {
+fn reversed<T: Clone>(patterns: &[T]) -> Vec<T> {
     patterns.iter().rev().cloned().collect()
 }
 
 /// Returns the patterns that `detecting` names, by their positions in the
 /// reversed list, in their original order.
-fn keep_reversed(patterns: &[Pattern], detecting: impl Iterator<Item = usize>) -> Vec<Pattern> {
+fn keep_reversed<T: Clone>(patterns: &[T], detecting: impl Iterator<Item = usize>) -> Vec<T> {
     let mut keep = vec![false; patterns.len()];
     for position in detecting {
         keep[patterns.len() - 1 - position] = true;
@@ -134,16 +203,25 @@ fn keep_reversed(patterns: &[Pattern], detecting: impl Iterator<Item = usize>) -
 }
 
 /// The test cubes of a run, at most one of them open to be merged into.
-#[derive(Debug, Default)]
-pub(super) struct Cubes {
-    cubes: Vec<Pattern>,
+#[derive(Debug)]
+pub(super) struct Cubes<T = Pattern> {
+    cubes: Vec<T>,
     /// The cube that still holds an X and takes the next compatible test.
     open: Option<usize>,
 }
 
-impl Cubes {
+impl<T> Default for Cubes<T> {
+    fn default() -> Self {
+        Self {
+            cubes: Vec::new(),
+            open: None,
+        }
+    }
+}
+
+impl<T: Cube> Cubes<T> {
     /// Returns the cube at `index`.
-    pub(super) fn get(&self, index: usize) -> &Pattern {
+    pub(super) fn get(&self, index: usize) -> &T {
         &self.cubes[index]
     }
 
@@ -151,15 +229,15 @@ impl Cubes {
     /// and a new cube otherwise, which then is the open one if it holds an
     /// X. An open cube that refuses a test is closed. Returns the index
     /// of the cube that holds the test.
-    pub(super) fn add(&mut self, cube: Pattern) -> usize {
+    pub(super) fn add(&mut self, cube: T) -> usize {
         if let Some(index) = self.open {
-            if let Some(merged) = merge(&self.cubes[index], &cube) {
-                self.open = holds_unknown(&merged).then_some(index);
+            if let Some(merged) = self.cubes[index].merged(&cube) {
+                self.open = merged.holds_unknown().then_some(index);
                 self.cubes[index] = merged;
                 return index;
             }
         }
-        self.open = holds_unknown(&cube).then_some(self.cubes.len());
+        self.open = cube.holds_unknown().then_some(self.cubes.len());
         self.cubes.push(cube);
         self.cubes.len() - 1
     }
@@ -167,9 +245,9 @@ impl Cubes {
     /// Adds `cube` as a cube of its own, completed by `fill` at once: it
     /// merges into no open cube and no later test merges into it. Returns
     /// the index of the cube.
-    pub(super) fn add_complete(&mut self, cube: Pattern, fill: Fill) -> usize {
+    pub(super) fn add_complete(&mut self, cube: T, fill: Fill) -> usize {
         let index = self.cubes.len();
-        self.cubes.push(complete(&cube, fill, index));
+        self.cubes.push(cube.completed(fill, index));
         index
     }
 
@@ -180,17 +258,70 @@ impl Cubes {
     }
 
     /// Returns every cube completed by `fill`, in order.
-    pub(super) fn finish(self, fill: Fill) -> Vec<Pattern> {
+    pub(super) fn finish(self, fill: Fill) -> Vec<T> {
         self.cubes
             .into_iter()
             .enumerate()
-            .map(|(index, cube)| complete(&cube, fill, index))
+            .map(|(index, cube)| cube.completed(fill, index))
             .collect()
     }
 }
 
-fn holds_unknown(pattern: &Pattern) -> bool {
-    pattern.values().contains(&Tri::Unknown)
+/// A test cube, as [`Cubes`] merges and completes it.
+pub(super) trait Cube: Sized {
+    /// The union of two compatible cubes, as [`merge`] gives it.
+    fn merged(&self, other: &Self) -> Option<Self>;
+    /// Whether a value of the cube is X.
+    fn holds_unknown(&self) -> bool;
+    /// The cube with every X given a value by `fill`, at position `index`.
+    fn completed(&self, fill: Fill, index: usize) -> Self;
+}
+
+impl Cube for Pattern {
+    fn merged(&self, other: &Self) -> Option<Self> {
+        merge(self, other)
+    }
+
+    fn holds_unknown(&self) -> bool {
+        self.values().contains(&Tri::Unknown)
+    }
+
+    fn completed(&self, fill: Fill, index: usize) -> Self {
+        complete(self, fill, index)
+    }
+}
+
+impl Cube for ShiftPattern {
+    fn merged(&self, other: &Self) -> Option<Self> {
+        let pattern = merge(self.pattern(), other.pattern())?;
+        let (left, right) = (self.pushed_out(), other.pushed_out());
+        let pushed_out = if left.is_empty() {
+            right.to_vec()
+        } else if right.is_empty() {
+            left.to_vec()
+        } else {
+            merge(&Pattern::new(left.to_vec()), &Pattern::new(right.to_vec()))?
+                .values()
+                .to_vec()
+        };
+        Some(ShiftPattern::new(pattern).with_pushed_out(pushed_out))
+    }
+
+    /// The generator gives one pushed-out bit per chain, so an empty list
+    /// is that of a design without a chain and holds no X.
+    fn holds_unknown(&self) -> bool {
+        self.pattern().holds_unknown() || self.pushed_out().contains(&Tri::Unknown)
+    }
+
+    fn completed(&self, fill: Fill, index: usize) -> Self {
+        // One fill over the load and then the pushed-out bits.
+        let mut values = self.pattern().values().to_vec();
+        let loaded = values.len();
+        values.extend_from_slice(self.pushed_out());
+        let filled = complete(&Pattern::new(values), fill, index);
+        let (pattern, pushed_out) = filled.values().split_at(loaded);
+        ShiftPattern::new(Pattern::new(pattern.to_vec())).with_pushed_out(pushed_out.to_vec())
+    }
 }
 
 /// Returns `cube` with every X given a value by `fill`, which reads the

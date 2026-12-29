@@ -12,6 +12,7 @@ use super::report::line;
 use super::TransitionStatus;
 use crate::fault::{CollapsedTransitionFaults, FaultSite, Netlist, TransitionFault};
 use crate::json::{self, escaped, Value};
+use crate::sim::LaunchScheme;
 
 /// The `schema` value of the slack coverage report.
 const SCHEMA: &str = "dft-atpg/transition-slack-coverage/1";
@@ -385,6 +386,7 @@ pub struct CriticalClass {
 /// undetected critical classes uses class slack and the run's limit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlackReport {
+    scheme: LaunchScheme,
     weighting: SlackWeighting,
     total_faults: usize,
     annotated_faults: usize,
@@ -404,6 +406,7 @@ impl SlackReport {
     /// Statuses are in raw fault order. Class slack and the ordered targets
     /// come from [`SlackTable::order_targets`].
     pub(super) fn new(
+        scheme: LaunchScheme,
         table: &SlackTable<'_>,
         weighting: SlackWeighting,
         limit: usize,
@@ -412,6 +415,7 @@ impl SlackReport {
         targets: &[TransitionFault],
     ) -> Self {
         let mut report = Self {
+            scheme,
             weighting,
             total_faults: statuses.len(),
             annotated_faults: 0,
@@ -504,7 +508,8 @@ impl SlackReport {
 
     /// Returns the undetected critical classes, by ascending class slack
     /// and then raw fault order, up to the limit set in
-    /// [`TransitionFlow::slack`](super::TransitionFlow::slack).
+    /// [`TransitionFlow::slack`](super::TransitionFlow::slack) or
+    /// [`ShiftFlow::slack`](super::ShiftFlow::slack).
     pub fn undetected_critical_classes(&self) -> &[CriticalClass] {
         &self.undetected
     }
@@ -513,14 +518,15 @@ impl SlackReport {
     /// including the bounded list from [`Self::undetected_critical_classes`].
     /// `undetected_critical_classes_cut` counts those left out. `pin` is
     /// the [`PinId`](crate::fault::PinId) index of a sink pin site, and
-    /// `null` for a stem. `untestable` is relative to launch on capture with
-    /// held primary inputs.
+    /// `null` for a stem. `untestable` is relative to the `launch_scheme`
+    /// with held primary inputs: launch on capture, or launch on shift with
+    /// the chains of the stitched design.
     pub fn json(&self) -> String {
         let mut json = String::from("{\n");
         line(&mut json, format_args!("\"schema\": \"{SCHEMA}\","));
         line(
             &mut json,
-            format_args!("\"launch_scheme\": \"launch-on-capture\","),
+            format_args!("\"launch_scheme\": \"launch-on-{}\",", self.scheme.name()),
         );
         line(&mut json, format_args!("\"primary_inputs\": \"held\","));
         line(
@@ -641,7 +647,15 @@ mod tests {
             .collect();
         let mut targets = classes.representatives().to_vec();
         let class_slacks = table.order_targets(&classes, &mut targets);
-        SlackReport::new(table, weighting, limit, &statuses, &class_slacks, &targets)
+        SlackReport::new(
+            LaunchScheme::OnCapture,
+            table,
+            weighting,
+            limit,
+            &statuses,
+            &class_slacks,
+            &targets,
+        )
     }
 
     #[test]
