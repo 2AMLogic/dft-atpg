@@ -23,7 +23,7 @@ fn designs() -> Vec<(Design, Vec<usize>)> {
         (hold(("first", "second")), vec![1, 2]),
         (and_cells(("a", "b")), vec![1, 2]),
         (sieve(), vec![1, 2, 3]),
-        (counter(), vec![1, 3]),
+        (counter(), vec![1, 2, 3]),
         (weave(), vec![1, 2, 3]),
     ]
 }
@@ -80,17 +80,26 @@ fn every_status_matches_the_exhaustive_search_in_every_mode() {
                 .collect();
             let context = format!("{} in {count} chains", design.module());
             for collapse in [true, false] {
-                for compaction in [true, false] {
-                    let run = || {
-                        flow(design, &stitched)
-                            .collapse(collapse)
-                            .compaction(compaction)
-                            .run()
-                    };
-                    let set = run();
+                let run = |compaction| {
+                    flow(design, &stitched)
+                        .collapse(collapse)
+                        .compaction(compaction)
+                        .run()
+                };
+                let plain = run(false);
+                let compacted = run(true);
+                assert_eq!(compacted.statuses(), plain.statuses(), "{context}");
+                assert!(
+                    compacted.patterns().len() <= plain.patterns().len(),
+                    "{context}, collapse={collapse}: compaction grew the set from {} to {} tests",
+                    plain.patterns().len(),
+                    compacted.patterns().len(),
+                );
+                for (compaction, set) in [(false, plain), (true, compacted)] {
                     assert_eq!(set.statuses(), expected, "{context}");
-                    assert_eq!(set, run(), "{context}: a rerun differs");
-                    assert_eq!(set.coverage_json(), run().coverage_json());
+                    let rerun = run(compaction);
+                    assert_eq!(set, rerun, "{context}: a rerun differs");
+                    assert_eq!(set.coverage_json(), rerun.coverage_json());
                     // The reported detections are those of a fresh replay.
                     assert_eq!(
                         replay(design, &stitched, set.patterns()),
@@ -116,24 +125,15 @@ fn every_status_matches_the_exhaustive_search_in_every_mode() {
     }
 }
 
-/// Merging is a greedy heuristic: a cube completed at once may drop more
-/// targets than the open one it could have merged into, so a compacted run
-/// is not shorter on every design (`weave` in three chains is one pattern
-/// longer). The counts are pinned where it pays. Coverage is equal on every
-/// design, which the exhaustive test above checks.
 #[test]
-fn compaction_drops_patterns() {
-    for (design, count) in [(counter(), 1), (counter(), 2), (counter(), 3), (sieve(), 2)] {
-        let stitched = stitch(&design, count);
-        let compacted = flow(&design, &stitched).run();
-        let plain = flow(&design, &stitched).compaction(false).run();
-        assert!(
-            compacted.patterns().len() < plain.patterns().len(),
-            "{} in {count} chains",
-            design.module()
-        );
-        assert_eq!(compacted.statuses(), plain.statuses());
-    }
+fn merging_shortens_the_set_beyond_reverse_compaction_alone() {
+    let design = counter();
+    let stitched = stitch(&design, 3);
+    let plain = flow(&design, &stitched).compaction(false).run();
+    let reverse_only = compact_shifts(&design, &stitched, plain.patterns()).unwrap();
+    let compacted = flow(&design, &stitched).run();
+    assert!(compacted.patterns().len() < reverse_only.len());
+    assert_eq!(compacted.statuses(), plain.statuses());
 }
 
 #[test]

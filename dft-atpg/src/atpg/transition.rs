@@ -402,6 +402,11 @@ pub(super) fn run_flow<'a, S: Scheme<'a>>(
     // at the target's position among `faults`.
     let mut verdicts: Vec<Option<TransitionStatus>> = vec![None; faults.len()];
     let mut cubes = Cubes::<S::Test>::default();
+    // Shift drops faults using filled tests in both modes. Changing what
+    // the simulator sees during generation can change how many new tests
+    // are needed. Keep the merged cubes as a candidate for compaction.
+    let merge_while_dropping = settings.compaction && S::SCHEME == LaunchScheme::OnCapture;
+    let mut merged_cubes = (settings.compaction && !merge_while_dropping).then(Cubes::default);
     let mut asked = 0;
     for &fault in &targets {
         if S::detected(&simulator, fault) {
@@ -411,31 +416,48 @@ pub(super) fn run_flow<'a, S: Scheme<'a>>(
         let verdict = &mut verdicts[fault.index(num_nets)];
         match scheme.generate(fault) {
             Ok(test) => {
-                let cube = if settings.compaction {
-                    cubes.add(test)
+                let (cube, unmerged) = if merge_while_dropping {
+                    (cubes.add(test), None)
                 } else {
-                    cubes.add_complete(test, settings.fill)
+                    (cubes.add_complete(&test, settings.fill), Some(test))
                 };
                 // A merged or filled cube is a completion of the
                 // confirmed test, so it detects the target too.
                 S::simulate(&mut simulator, slice::from_ref(cubes.get(cube)));
                 if !S::detected(&simulator, fault) {
-                    if !settings.compaction {
+                    if !merge_while_dropping {
                         cubes.pop();
                     }
                     *verdict = Some(TransitionStatus::Aborted(Aborted::UnverifiedModel));
+                } else if let (Some(merged), Some(test)) = (&mut merged_cubes, unmerged) {
+                    merged.add(test);
                 }
             }
             Err(status) => *verdict = Some(status),
         }
     }
     let filled = cubes.finish(settings.fill);
-    let cube_count = filled.len();
-    let patterns = if settings.compaction {
+    let mut cube_count = filled.len();
+    let mut patterns = if settings.compaction {
         scheme.compact(&filled)
     } else {
         filled
     };
+    if let Some(merged) = merged_cubes {
+        let alternatives = merged.finish(settings.fill);
+        if alternatives.len() < cube_count {
+            // Keep the original detectors available. Reverse replay tries
+            // the merged alternatives first, and the originals can still
+            // catch faults that a different fill missed.
+            let mut combined = patterns.clone();
+            combined.extend(alternatives);
+            let candidate = scheme.compact(&combined);
+            if candidate.len() < patterns.len() {
+                cube_count = combined.len();
+                patterns = candidate;
+            }
+        }
+    }
     // Over every fault: a class is detected exactly when a final
     // pattern detects any of its members.
     let mut replay = scheme.simulator(&faults);

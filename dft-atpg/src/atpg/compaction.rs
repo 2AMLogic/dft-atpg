@@ -245,7 +245,7 @@ impl<T: Cube> Cubes<T> {
     /// Adds `cube` as a cube of its own, completed by `fill` at once: it
     /// merges into no open cube and no later test merges into it. Returns
     /// the index of the cube.
-    pub(super) fn add_complete(&mut self, cube: T, fill: Fill) -> usize {
+    pub(super) fn add_complete(&mut self, cube: &T, fill: Fill) -> usize {
         let index = self.cubes.len();
         self.cubes.push(cube.completed(fill, index));
         index

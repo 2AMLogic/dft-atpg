@@ -293,6 +293,10 @@ impl<'a> ShiftFlow<'a> {
     }
 
     /// Sets whether tests are merged and compacted. On by default.
+    /// Both modes drop faults using the same filled tests. With compaction
+    /// on, the flow reverse-compacts those tests, then tries adding merged
+    /// cubes as alternatives in a second reverse pass. It keeps the shorter
+    /// result with all the original detections.
     pub fn compaction(mut self, on: bool) -> Self {
         self.compaction = on;
         self
