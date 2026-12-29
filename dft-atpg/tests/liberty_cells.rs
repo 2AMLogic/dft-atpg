@@ -505,7 +505,19 @@ fn outputs_can_be_left_unconnected_and_inputs_cannot() {
         ),
         (
             "module m(a, b, s); input a, b; output s;\n  HA u (.A(a), .B(b), .S(s), .S(s)); endmodule",
-            "2:34: repeated pin `S` on `u`",
+            "2:31: repeated pin `S` on `u`",
+        ),
+        (
+            "module m(a, b, s); input a, b; output s;\n  HA u (.A(a), .B(b), .S(), .S(s)); endmodule",
+            "2:30: repeated pin `S` on `u`",
+        ),
+        (
+            "module m(a, b, s); input a, b; output s;\n  HA u (.A(a), .B(b), .S(s), .S()); endmodule",
+            "2:31: repeated pin `S` on `u`",
+        ),
+        (
+            "module m(a, b, s); input a, b; output s;\n  HA u (.A(a), .B(b), .S(), .S()); endmodule",
+            "2:30: repeated pin `S` on `u`",
         ),
         (
             "module m(a, b, s); input a, b; output s;\n  HA u (.A({a, b}), .B(b), .S(s)); endmodule",

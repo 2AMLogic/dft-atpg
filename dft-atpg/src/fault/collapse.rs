@@ -25,7 +25,9 @@
 //! other value, as the pins of a primitive inverter do. What the rules
 //! find is then kept for the fault sites of the design alone: an internal
 //! site is never a class member or a representative, and the member that
-//! stands for a class is the first of its fault sites in raw order.
+//! stands for a class is the fault site of the class farthest downstream,
+//! by the level of its net, and the last in raw order among those at the
+//! same level.
 
 use super::{GateKind, NetId, Netlist, PinId, Transition, TransitionFault};
 

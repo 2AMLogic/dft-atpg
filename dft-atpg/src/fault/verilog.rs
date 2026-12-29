@@ -776,6 +776,8 @@ impl<'a> Parser<'a> {
         let pins = cell.pins();
         let mut inputs = vec![None; logic.inputs.len()];
         let mut outputs: Vec<Option<NetId>> = vec![None; logic.outputs.len()];
+        // Every pin named so far, connected or not.
+        let mut named = vec![false; pins.len()];
         if self.tokens.current != ")" {
             loop {
                 self.tokens.expect(".")?;
@@ -788,6 +790,11 @@ impl<'a> Parser<'a> {
                     self.tokens
                         .error(format!("unknown pin `{pin}` on `{name}`"))
                 })?;
+                if std::mem::replace(&mut named[slot], true) {
+                    return Err(self
+                        .tokens
+                        .error_at(pin_at, format!("repeated pin `{pin}` on `{name}`")));
+                }
                 let input = pins[slot].direction() == PinDirection::Input;
                 if input {
                     let index = logic
@@ -804,11 +811,6 @@ impl<'a> Parser<'a> {
                     let sources = self.operands(Self::source)?;
                     let width = sources.iter().map(|source| u64::from(source.width())).sum();
                     self.one_bit(pin, at_pin, width)?;
-                    if inputs[index].is_some() {
-                        return Err(self
-                            .tokens
-                            .error(format!("repeated pin `{pin}` on `{name}`")));
-                    }
                     inputs[index] = Some(self.read(&sources[0], 0)?);
                 } else {
                     let index = logic
@@ -820,11 +822,6 @@ impl<'a> Parser<'a> {
                         let targets = self.operands(Self::slice)?;
                         let width = targets.iter().map(|slice| u64::from(slice.width)).sum();
                         self.one_bit(pin, at_pin, width)?;
-                        if outputs[index].is_some() {
-                            return Err(self
-                                .tokens
-                                .error(format!("repeated pin `{pin}` on `{name}`")));
-                        }
                         outputs[index] = Some(self.drive(targets[0], 0)?);
                     }
                 }
