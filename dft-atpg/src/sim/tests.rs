@@ -16,6 +16,8 @@ use crate::fault::{
     StuckAtFault,
 };
 
+mod bridge;
+
 /// The scalar evaluator's value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Bit {
@@ -98,19 +100,29 @@ fn force(injections: &[StuckAtFault], site: FaultSite, good: Bit) -> Bit {
 }
 
 fn scalar_values(netlist: &Netlist, pattern: &[Bit], injections: &[StuckAtFault]) -> Vec<Bit> {
+    scalar_circuit(netlist, pattern, |site, value| {
+        force(injections, site, value)
+    })
+}
+
+fn scalar_circuit(
+    netlist: &Netlist,
+    pattern: &[Bit],
+    inject: impl Fn(FaultSite, Bit) -> Bit,
+) -> Vec<Bit> {
     let mut values = vec![Bit::X; netlist.num_nets()];
     for (&net, &bit) in netlist.combinational_inputs().iter().zip(pattern) {
-        values[net.index()] = force(injections, FaultSite::Stem(net), bit);
+        values[net.index()] = inject(FaultSite::Stem(net), bit);
     }
     for &id in netlist.topological_order() {
         let gate = netlist.gate(id);
         let inputs: Vec<Bit> = gate
             .input_pins()
             .zip(gate.inputs())
-            .map(|(pin, &net)| force(injections, FaultSite::Pin(pin), values[net.index()]))
+            .map(|(pin, &net)| inject(FaultSite::Pin(pin), values[net.index()]))
             .collect();
         let output = bit_gate(gate.kind(), &inputs);
-        values[gate.output().index()] = force(injections, FaultSite::Stem(gate.output()), output);
+        values[gate.output().index()] = inject(FaultSite::Stem(gate.output()), output);
     }
     values
 }

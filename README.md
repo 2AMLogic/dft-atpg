@@ -10,7 +10,8 @@ generation, launch-on-shift transition fault simulation and test generation, POD
 and balanced full-scan chain insertion, self-checking Verilog testbenches for
 scan replay, stuck-at and transition fault diagnosis from failing-response
 logs, stored fault dictionaries for both, and a CI check for the clean-room licence
-boundary. See [ROADMAP.md](ROADMAP.md) for the plan.
+boundary. The simulator also measures [two-net bridging fault coverage](dft-atpg/src/sim/bridge.rs)
+for existing patterns. See [ROADMAP.md](ROADMAP.md) for the plan.
 
 ## Why build this
 

@@ -57,6 +57,11 @@ pub struct Logic {
 }
 
 impl Logic {
+    /// Lanes holding opposite known values.
+    pub(super) fn differences(self, other: Self) -> u64 {
+        self.known & other.known & (self.value ^ other.value)
+    }
+
     /// X on every lane.
     pub const UNKNOWN: Logic = Logic { value: 0, known: 0 };
 

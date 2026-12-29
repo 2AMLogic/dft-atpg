@@ -18,6 +18,7 @@ CASES = {
         "tests::keyword_named_net_is_emitted_as_an_escaped_identifier",
         ICARUS,
     ),
+    "icarus_bridge_oracle": ("icarus_matches_each_pattern_and_bridge_model", ICARUS),
     "icarus_stuck_at_oracle": ("icarus_passes_a_mutant_that_has_no_test", ICARUS),
     "icarus_transition_oracle": (
         "icarus_fails_the_comparison_with_one_functional_edge",
