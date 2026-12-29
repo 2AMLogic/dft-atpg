@@ -818,19 +818,15 @@ fn scratch() -> PathBuf {
 fn run(dir: &Path) -> Result<Output, Failure> {
     let report = dir.join("report.json");
     let diagnostics = dir.join("formal-lec.log");
+    // The child keeps this process's working directory, so a relative entry
+    // of `PATH` leads to the program the availability probe ran.
     let mut child = Command::new(PROGRAM)
-        .args([
-            "comb",
-            "--gold",
-            "gold.v",
-            "--gate",
-            "gate.v",
-            "--gold-lib",
-            LIBRARY,
-            "--gate-lib",
-            LIBRARY,
-        ])
-        .current_dir(dir)
+        .arg("comb")
+        .arg("--gold")
+        .arg(dir.join("gold.v"))
+        .arg("--gate")
+        .arg(dir.join("gate.v"))
+        .args(["--gold-lib", LIBRARY, "--gate-lib", LIBRARY])
         .stdin(Stdio::null())
         .stdout(File::create(&report).expect("create the report file"))
         .stderr(File::create(&diagnostics).expect("create the diagnostics file"))

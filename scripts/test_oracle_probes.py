@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -83,8 +84,42 @@ def check_probe(binary, test, tools, missing):
         print(f"{test} failed locally for {missing} with a missing interpreter")
 
 
+def check_relative_path(binary):
+    """The probe and every comparison must run the same formal-lec."""
+    real = shutil.which("formal-lec")
+    if not real:
+        raise SystemExit("Put formal-lec on PATH before running these checks")
+    real = Path(real).resolve()
+    test = "formal_lec_proves_every_chain_shifts_in_the_map_order"
+    crate = Path(__file__).resolve().parent.parent / "dft-atpg"
+    with tempfile.TemporaryDirectory() as directory:
+        logs = []
+        for name in ("first", "second"):
+            wrapper = Path(directory, name, "formal-lec")
+            wrapper.parent.mkdir()
+            log = Path(directory, f"{name}.log")
+            wrapper.write_text(
+                "#!/bin/sh\n"
+                f'echo "$1" >> {shlex.quote(str(log))}\n'
+                f'exec {shlex.quote(str(real))} "$@"\n'
+            )
+            wrapper.chmod(0o755)
+            logs.append(log)
+        first = os.path.relpath(Path(directory, "first"), crate)
+        path = os.pathsep.join([first, str(Path(directory, "second"))])
+        env = dict(os.environ, PATH=path, DFT_ATPG_REQUIRE_ORACLES="1")
+        subprocess.check_output(
+            [binary, "--exact", test], cwd=crate, env=env, stderr=subprocess.STDOUT
+        )
+        calls = [log.read_text().split() if log.exists() else [] for log in logs]
+        if calls[0][:1] != ["--help"] or set(calls[0][1:]) != {"comb"} or calls[1]:
+            raise SystemExit(f"{test} ran more than one formal-lec: {calls}")
+        print(f"{test} ran the formal-lec of a relative PATH entry throughout")
+
+
 if __name__ == "__main__":
     binaries = build_tests()
     for target, (test, tools) in CASES.items():
         for missing in tools:
             check_probe(binaries[target], test, tools, missing)
+    check_relative_path(binaries["formal_lec_scan_equivalence"])
