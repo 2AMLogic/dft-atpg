@@ -1,5 +1,7 @@
 """Exercise the published branch-prune steps in disposable repositories."""
 
+import json
+import os
 import pathlib
 import re
 import shutil
@@ -27,6 +29,11 @@ CALLERS = (
     ".claude/skills/repo/references/branches-commit-lookup.md",
     ".agents/skills/repo/references/branches-commit-lookup.md",
 )
+HANDOFF_ENTRY_POINTS = (
+    ".claude/commands/repo/handoff.md",
+    ".agents/skills/repo-handoff/SKILL.md",
+)
+HANDOFF_HOOK = ".claude/skills/repo/hooks/session-start-handoff.sh"
 
 
 class PruneBranchTest(unittest.TestCase):
@@ -152,6 +159,48 @@ class PruneBranchTest(unittest.TestCase):
                 late.parent.mkdir(exist_ok=True)
                 late.write_text("late\n")
                 self.assertEqual(late.read_text(), "late\n")
+
+    def test_worktree_check_sees_untracked_files_hidden_by_config(self):
+        self.git("config", "status.showUntrackedFiles", "no")
+        for index, entry_point in enumerate(ENTRY_POINTS):
+            with self.subTest(entry_point=entry_point):
+                path = self.tmp / f"untracked-{index}"
+                self.git("worktree", "add", "-q", "--detach", str(path), "main")
+                (path / "new-module.rs").write_text("unsaved\n")
+                out = self.check_worktree(entry_point, path, path / ".claude/handoff.md")
+                self.assertIn("uncommitted changes", out)
+                self.assertNotIn("candidate for manual removal", out)
+
+    def test_handoff_note_survives_linked_worktree_removal(self):
+        (self.repo / ".git/info/exclude").write_text("/.claude/handoff.md\n")
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("LOOM_ROLE", "REPO_HANDOFF_SIBLING_ROOT", "CLAUDE_PROJECT_DIR")}
+        primary = self.repo.resolve()
+        for index, entry_point in enumerate(HANDOFF_ENTRY_POINTS):
+            with self.subTest(entry_point=entry_point):
+                linked = self.tmp / f"linked-{index}"
+                self.git("worktree", "add", "-q", "--detach", str(linked), "main")
+                text = (ROOT / entry_point).read_text()
+                _, start, fenced = text.partition("```bash\n   NOTE_ROOT=")
+                body, end, _ = fenced.partition("\n   ```")
+                self.assertTrue(start and end, "Missing note-destination command")
+                result = subprocess.run(
+                    ["bash", "-c", "NOTE_ROOT=" + body], cwd=linked, env=env,
+                    capture_output=True, text=True, check=True,
+                )
+                note_root = pathlib.Path(result.stdout.strip().removeprefix("NOTE_ROOT="))
+                self.assertEqual(note_root, primary)
+                note = note_root / ".claude/handoff.md"
+                note.parent.mkdir(exist_ok=True)
+                note.write_text(f"resume-marker-{index}\n")
+
+                self.git("worktree", "remove", str(linked))
+                payload = json.dumps({"cwd": str(primary), "source": "startup"})
+                result = subprocess.run(
+                    ["bash", str(ROOT / HANDOFF_HOOK)], input=payload, env=env,
+                    capture_output=True, text=True, check=True,
+                )
+                self.assertIn(f"resume-marker-{index}", result.stdout)
 
     def test_branches_command_publishes_no_worktree_removal(self):
         for entry_point in ENTRY_POINTS:

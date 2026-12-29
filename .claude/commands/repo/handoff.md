@@ -324,12 +324,35 @@ reset actually did — any earlier and it is speculative.
 
 **Where it lives (both halves required):**
 
-1. `.claude/handoff.md` in this repo — repo-scoped and discoverable. Ensure
-   it is gitignored (step 0 already checked this; add a `.claude/handoff.md`
-   entry if not already covered) — the note is session state, never a commit.
+1. `.claude/handoff.md` in the **primary checkout** — the first entry of
+   `git worktree list`, never a linked worktree. Managed cleanup (for example
+   Loom's post-merge cleanup) removes linked worktrees, and an ignored note
+   goes with them. Run this before writing:
+
+   ```bash
+   NOTE_ROOT=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+   if [ -n "$NOTE_ROOT" ] &&
+      [ "$(git -C "$NOTE_ROOT" rev-parse --show-toplevel 2>/dev/null)" = "$NOTE_ROOT" ] &&
+      git -C "$NOTE_ROOT" check-ignore -q .claude/handoff.md; then
+     echo "NOTE_ROOT=$NOTE_ROOT"
+   else
+     echo "STOP: no primary checkout that ignores .claude/handoff.md" >&2
+     exit 1
+   fi
+   ```
+
+   Write the note to `<NOTE_ROOT>/.claude/handoff.md`. If one is already
+   pending there, read it first and carry its open items forward. On STOP, do
+   not fall back to the current worktree: if the primary checkout only lacks
+   the ignore rule, add `/.claude/handoff.md` to
+   `$(git rev-parse --git-common-dir)/info/exclude` and rerun; otherwise print
+   the note to the conversation and say it was not saved. The note is session
+   state, never a commit. The step-0 reader checks must also hold in
+   `<NOTE_ROOT>`, where the next session starts; if they do not, tell the
+   operator to read the note by hand.
 2. **Claude Code only:** a pointer in the agent's auto-memory index
    (`MEMORY.md` in the memory directory, when one exists): a single line —
-   `- Handoff note at .claude/handoff.md — READ FIRST, then delete note + this line.`
+   `- Handoff note at <NOTE_ROOT>/.claude/handoff.md — READ FIRST, then delete note + this line.`
    The memory index is read automatically at session start, but it arrives as
    passive background context, not an instruction — so the pointer is a
    *best-effort backup*, not a guarantee the note is read (a live handoff has
@@ -394,15 +417,16 @@ to. End by printing an exact, copy-pasteable block for the human, e.g.
 #   1. Quit this session (Ctrl+C or /exit)
 #   2. If an update was available:
 claude update
-#   3. Relaunch in this repo:
-cd <repo-root> && claude
+#   3. Relaunch in the primary checkout, where the note is:
+cd <NOTE_ROOT> && claude
 # The SessionStart hook announces the handoff note to the new session
 # (the memory-index pointer is a best-effort backup).
 ```
 
 On Antigravity (`agy update`) or Codex, use that runtime's row in
 `.claude/skills/repo/references/handoff-runtimes.md` (or
-`.agents/skills/repo/references/handoff-runtimes.md`).
+`.agents/skills/repo/references/handoff-runtimes.md`). In that table,
+`<repo-root>` is `<NOTE_ROOT>` and the note is `<NOTE_ROOT>/.claude/handoff.md`.
 
 Under `--force` past a failed step-0 preflight, replace the announcement
 comment lines with the truth — the note will not be announced, and the
@@ -410,7 +434,7 @@ operator has to open it by hand:
 
 ```
 # NO SessionStart hook is wired in this repo: the note will NOT be announced.
-# After relaunching, read it yourself:  cat .claude/handoff.md
+# After relaunching, read it yourself:  cat <NOTE_ROOT>/.claude/handoff.md
 ```
 
 Then stop. The ritual is complete when the note is durable and the

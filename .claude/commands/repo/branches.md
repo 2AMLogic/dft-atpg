@@ -387,7 +387,7 @@ delete it, and Git offers no lock that the writer and the remover both honor.
 With `--prune`, run this block for each stale worktree and report its result:
 
 ```bash
-rc=0; wt_status=$(git -C <path> status --porcelain 2>&1) || rc=$?
+rc=0; wt_status=$(git -C <path> status --porcelain --untracked-files=all 2>&1) || rc=$?
 if [ "$rc" -ne 0 ]; then
   echo "KEEP <path>: unverifiable: git status failed ($wt_status)"   # UNKNOWN
 elif [ -e <path>/.claude/handoff.md ] || [ -L <path>/.claude/handoff.md ]; then
