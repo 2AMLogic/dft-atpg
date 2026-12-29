@@ -40,6 +40,13 @@
 //!
 //! # What is checked
 //!
+//! Checks 1 and 2 run on [`proved_fixtures`]: the list of [`fixtures`], the
+//! shift register of four stages on one chain, and the `bank` of every size
+//! from 1 to 9 flip-flops in every number of chains up to its size. The other
+//! circuits are compared in the numbers of chains [`fixtures`] gives, not in
+//! every number a unit test stitches them into. The mutants of 3 are made
+//! from [`fixtures`].
+//!
 //! `comb` compares, for every assignment of the primary inputs and of the
 //! state elements, every primary output and the next state of every
 //! matched flip-flop. It is a one-step statement and unrolls no time.
@@ -318,6 +325,26 @@ fn fixtures() -> Vec<(&'static str, Design, usize)> {
         ("toggle with a synchronous reset", toggle(true), 1),
         ("bank", bank(9), 4),
     ]
+}
+
+/// What the two proofs run on: [`fixtures`], the shift register of four
+/// stages, and every other size and chain count of `bank` up to nine
+/// flip-flops.
+fn proved_fixtures() -> Vec<(String, Design, usize)> {
+    let mut proved: Vec<(String, Design, usize)> = fixtures()
+        .into_iter()
+        .map(|(name, design, chains)| (name.to_owned(), design, chains))
+        .collect();
+    proved.push(("shift register of 4".to_owned(), shift_register(4), 1));
+    for count in 1..=9 {
+        for chains in 1..=count {
+            // `fixtures` already holds nine flip-flops in four chains.
+            if (count, chains) != (9, 4) {
+                proved.push((format!("bank of {count}"), bank(count), chains));
+            }
+        }
+    }
+    proved
 }
 
 /// `base` when no name in `taken` is it, and otherwise the first of
@@ -984,7 +1011,7 @@ fn formal_lec_proves_every_stitched_design_keeps_its_function_with_scan_disabled
     if !have_oracle() {
         return;
     }
-    for (name, original, chains) in fixtures() {
+    for (name, original, chains) in proved_fixtures() {
         let names = instances(&original);
         let stitched = stitch(&original, chains);
         let verdict = compare(
@@ -1002,7 +1029,7 @@ fn formal_lec_proves_every_chain_shifts_in_the_map_order() {
     if !have_oracle() {
         return;
     }
-    for (name, original, chains) in fixtures() {
+    for (name, original, chains) in proved_fixtures() {
         let names = instances(&original);
         let stitched = stitch(&original, chains);
         let verdict = compare(
