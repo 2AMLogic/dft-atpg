@@ -1,5 +1,5 @@
 use super::*;
-use crate::sim::Tri;
+use crate::sim::{ShiftPattern, Tri};
 
 fn pattern(text: &str) -> Pattern {
     Pattern::new(
@@ -131,5 +131,41 @@ fn finishing_completes_every_cube_by_its_position() {
     let texts: Vec<String> = filled.iter().map(text).collect();
     // Seed 0 reads 1, 0 at index 0 and 1, 1 at index 1.
     assert_eq!(texts, ["010", "111"]);
-    assert!(Cubes::default().finish(Fill::Zero).is_empty());
+    assert!(Cubes::<Pattern>::default().finish(Fill::Zero).is_empty());
+}
+
+fn shift(load: &str, pushed: &str) -> ShiftPattern {
+    ShiftPattern::new(pattern(load)).with_pushed_out(pattern(pushed).values().to_vec())
+}
+
+#[test]
+fn shift_cubes_merge_over_the_load_and_the_pushed_out_bits() {
+    let merged = shift("1X", "X0").merged(&shift("X0", "1X"));
+    assert_eq!(merged, Some(shift("10", "10")));
+    // A disagreement in either part refuses.
+    assert_eq!(shift("1X", "X").merged(&shift("0X", "X")), None);
+    assert_eq!(shift("XX", "1").merged(&shift("XX", "0")), None);
+    // No pushed-out bits are all X, from either side.
+    assert_eq!(
+        shift("1X", "").merged(&shift("X0", "1")),
+        Some(shift("10", "1"))
+    );
+    assert_eq!(
+        shift("1X", "1").merged(&shift("X0", "")),
+        Some(shift("10", "1"))
+    );
+    assert_eq!(shift("1X", "01").merged(&shift("X0", "0")), None);
+}
+
+#[test]
+fn a_shift_cube_is_filled_as_one_vector_the_load_first() {
+    for fill in [Fill::Zero, Fill::Random(0), Fill::Random(1)] {
+        let whole = complete(&pattern("XXXX"), fill, 2);
+        let split = shift("XX", "XX").completed(fill, 2);
+        let mut values = split.pattern().values().to_vec();
+        values.extend_from_slice(split.pushed_out());
+        assert_eq!(values, whole.values());
+    }
+    assert!(shift("10", "X").holds_unknown());
+    assert!(!shift("10", "1").holds_unknown());
 }

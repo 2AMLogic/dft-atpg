@@ -16,7 +16,9 @@
 //! so the diagnoser and a fault simulation never disagree on what a test
 //! detects; the log, its validation, what is known, the three counts and
 //! the ranking are those of the [module](super) and are shared with
-//! stuck-at diagnosis. Nothing is stored between two diagnoses.
+//! stuck-at diagnosis. Nothing is stored between two diagnoses; a
+//! [`TransitionDictionary`](super::TransitionDictionary) stores the
+//! predictions for that.
 //!
 //! # The two launch schemes
 //!
@@ -98,7 +100,10 @@ use crate::sim::{
     TransitionSimulator,
 };
 
-use super::{chunk_of, classes, rank, score, ChainOrder, FailureLog, Layout, LogError, SetupError};
+use super::{
+    chunk_of, classes, rank, score, ChainOrder, FailureLog, Knowledge, Layout, LogError, Score,
+    SetupError,
+};
 
 /// The `schema` value of every transition diagnosis. It names the members
 /// of the JSON; a change to them is a change to this value.
@@ -110,11 +115,11 @@ pub struct TransitionCandidate {
     /// Every raw fault of the class, in raw order.
     pub equivalent_faults: Vec<TransitionFault>,
     /// Known points that failed and the class predicts.
-    pub matched: usize,
+    pub matched: u64,
     /// Known points that failed and the class does not predict.
-    pub missed: usize,
+    pub missed: u64,
     /// Known points that passed and the class predicts a failure at.
-    pub extra: usize,
+    pub extra: u64,
 }
 
 /// What a [`FailureLog`] says about the transition faults of a netlist on
@@ -125,7 +130,7 @@ pub struct TransitionDiagnosis<'a> {
     pub(super) scheme: LaunchScheme,
     pub(super) applied: usize,
     pub(super) failures: usize,
-    pub(super) known_points: usize,
+    pub(super) known_points: u64,
     pub(super) log_cut: bool,
     pub(super) candidates: usize,
     pub(super) exact: usize,
@@ -151,7 +156,7 @@ impl<'a> TransitionDiagnosis<'a> {
     /// Returns how many observation points the log covers: those of the
     /// applied tests the chain order lists, through the cut if there is
     /// one. Every known point either failed or passed.
-    pub fn known_points(&self) -> usize {
+    pub fn known_points(&self) -> u64 {
         self.known_points
     }
 
@@ -193,7 +198,7 @@ impl<'a> TransitionDiagnosis<'a> {
 }
 
 /// The simulator of one launch scheme, and the tests it takes.
-enum Frames<'a> {
+pub(super) enum Frames<'a> {
     /// Launch on capture: every test is a [`Pattern`], its own frame 1.
     Capture {
         simulator: TransitionSimulator<'a>,
@@ -225,37 +230,38 @@ impl<'a> Frames<'a> {
     }
 
     /// Returns how many tests there are.
-    fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         match self {
             Frames::Capture { tests, .. } => tests.len(),
             Frames::Shift { tests, .. } => tests.len(),
         }
     }
 
-    /// Runs both frames of the tests of batch `batch` and returns, for
-    /// every fault of `faults` in order, the lanes at which each
-    /// observation pin definitely detects it.
-    fn points(
+    /// Runs both frames of the tests of batch `batch` and gives `take`,
+    /// for every fault of `faults` in order, its index and the lanes at
+    /// which each observation pin definitely detects it.
+    pub(super) fn points(
         &mut self,
         batch: usize,
         faults: impl Iterator<Item = TransitionFault>,
-    ) -> Vec<Vec<u64>> {
+        take: &mut dyn FnMut(usize, Vec<u64>),
+    ) {
         match self {
             Frames::Capture { simulator, tests } => {
                 simulator
                     .simulate(chunk_of(tests, batch))
                     .expect("the patterns were checked when the diagnoser was built");
-                faults
-                    .map(|fault| simulator.detection_points(fault))
-                    .collect()
+                for (class, fault) in faults.enumerate() {
+                    take(class, simulator.detection_points(fault));
+                }
             }
             Frames::Shift { simulator, tests } => {
                 simulator
                     .simulate(chunk_of(tests, batch))
                     .expect("the tests were checked when the diagnoser was built");
-                faults
-                    .map(|fault| simulator.detection_points(fault))
-                    .collect()
+                for (class, fault) in faults.enumerate() {
+                    take(class, simulator.detection_points(fault));
+                }
             }
         }
     }
@@ -269,11 +275,11 @@ impl<'a> Frames<'a> {
 /// scan positions follow. Every transition fault equivalence class of the
 /// netlist is scored on each log.
 pub struct TransitionDiagnoser<'a> {
-    frames: Frames<'a>,
+    pub(super) frames: Frames<'a>,
     /// One entry per equivalence class, in class order: the fault that
     /// names it and its raw faults.
-    classes: Vec<(TransitionFault, Vec<TransitionFault>)>,
-    layout: Layout,
+    pub(super) classes: Vec<(TransitionFault, Vec<TransitionFault>)>,
+    pub(super) layout: Layout,
 }
 
 impl<'a> TransitionDiagnoser<'a> {
@@ -323,7 +329,9 @@ impl<'a> TransitionDiagnoser<'a> {
         tests: &'a [ShiftPattern],
         chains: &ChainOrder,
     ) -> Result<Self, SetupError> {
-        let simulator = LaunchOnShiftSimulator::new(design, stitched).map_err(SetupError::Shift)?;
+        // An empty worklist: the diagnoser walks each class itself.
+        let simulator =
+            LaunchOnShiftSimulator::with_faults(design, stitched, []).map_err(SetupError::Shift)?;
         simulator.check(tests).map_err(SetupError::Pattern)?;
         Self::assemble(Frames::Shift { simulator, tests }, chains)
     }
@@ -363,33 +371,17 @@ impl<'a> TransitionDiagnoser<'a> {
             classes.len(),
             log.failures.len(),
             &knowledge,
-            |batch: usize| frames.points(batch, classes.iter().map(|&(fault, _)| fault)),
+            |batch, take| frames.points(batch, classes.iter().map(|&(fault, _)| fault), take),
         );
-        let (order, exact) = rank(&scores);
-        let ranked = order
-            .iter()
-            .take(limit)
-            .map(|&class| {
-                let score = scores[class];
-                TransitionCandidate {
-                    equivalent_faults: classes[class].1.clone(),
-                    matched: score.matched,
-                    missed: score.missed,
-                    extra: score.extra,
-                }
-            })
-            .collect();
-        Ok(TransitionDiagnosis {
-            netlist: frames.netlist(),
-            scheme: frames.scheme(),
-            applied: log.applied.len(),
-            failures: log.failures.len(),
-            known_points: knowledge.points,
-            log_cut: knowledge.log_cut,
-            candidates: order.len(),
-            exact,
-            ranked,
-        })
+        Ok(report(
+            frames.netlist(),
+            frames.scheme(),
+            classes,
+            log,
+            &knowledge,
+            &scores,
+            limit,
+        ))
     }
 
     /// Places `chains` over the netlist of `frames` and groups its
@@ -397,17 +389,106 @@ impl<'a> TransitionDiagnoser<'a> {
     fn assemble(frames: Frames<'a>, chains: &ChainOrder) -> Result<Self, SetupError> {
         let netlist = frames.netlist();
         let layout = Layout::new(netlist, chains)?;
-        let collapsed = CollapsedTransitionFaults::new(netlist);
-        let classes = classes(
-            collapsed
-                .mappings()
-                .iter()
-                .map(|mapping| (mapping.representative, mapping.fault)),
-        );
+        let classes = transition_classes(netlist);
         Ok(Self {
             frames,
             classes,
             layout,
         })
+    }
+}
+
+/// Ranks `scores`, one per class of `classes`, into the diagnosis of
+/// `log`.
+pub(super) fn report<'a>(
+    netlist: &'a Netlist,
+    scheme: LaunchScheme,
+    classes: &[(TransitionFault, Vec<TransitionFault>)],
+    log: &FailureLog,
+    knowledge: &Knowledge<'_>,
+    scores: &[Score],
+    limit: usize,
+) -> TransitionDiagnosis<'a> {
+    let (order, exact) = rank(scores);
+    let ranked = order
+        .iter()
+        .take(limit)
+        .map(|&class| {
+            let score = scores[class];
+            TransitionCandidate {
+                equivalent_faults: classes[class].1.clone(),
+                matched: score.matched,
+                missed: score.missed,
+                extra: score.extra,
+            }
+        })
+        .collect();
+    TransitionDiagnosis {
+        netlist,
+        scheme,
+        applied: log.applied.len(),
+        failures: log.failures.len(),
+        known_points: knowledge.points,
+        log_cut: knowledge.log_cut,
+        candidates: order.len(),
+        exact,
+        ranked,
+    }
+}
+
+/// The transition fault classes of `netlist`, as [`classes`] groups them.
+pub(super) fn transition_classes(
+    netlist: &Netlist,
+) -> Vec<(TransitionFault, Vec<TransitionFault>)> {
+    classes(
+        CollapsedTransitionFaults::new(netlist)
+            .mappings()
+            .iter()
+            .map(|mapping| (mapping.representative, mapping.fault)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diagnosis::{Failure, Observation};
+    use crate::scan::{Clock, DesignBuilder, Reset};
+    use crate::sim::Tri;
+
+    #[test]
+    fn shift_dictionary_predicts_without_a_raw_fault_worklist() {
+        // Provenance: original construction. A one-cell chain shifts Q
+        // from zero to one. A slow rise leaves zero on its capture input.
+        let mut builder = DesignBuilder::new("hold");
+        let clk = builder.net("clk");
+        builder.add_primary_input(clk);
+        let q = builder.net("q");
+        builder.add_flip_flop("bit", q, q, Clock::rising(clk), Reset::None);
+        let design = builder.build().unwrap();
+        let stitched = design.stitch(1).unwrap();
+        let order = ChainOrder::from_stitched(&design, &stitched).unwrap();
+        let patterns =
+            [ShiftPattern::new(Pattern::new([Tri::Zero, Tri::One])).with_pushed_out([Tri::Zero])];
+        let mut diagnoser =
+            TransitionDiagnoser::on_shift(&design, &stitched, &patterns, &order).unwrap();
+        let dictionary = diagnoser.dictionary().unwrap();
+        let Frames::Shift { simulator, .. } = &diagnoser.frames else {
+            unreachable!();
+        };
+        assert!(simulator.undetected().is_empty());
+        assert!(simulator.detections().is_empty());
+
+        let log = FailureLog {
+            applied: vec![0],
+            failures: vec![Failure {
+                pattern: 0,
+                observation: Observation::Scan {
+                    chain: 0,
+                    position: 0,
+                },
+            }],
+            cut_after: None,
+        };
+        assert!(dictionary.diagnose(&log, 1).unwrap().exact() > 0);
     }
 }

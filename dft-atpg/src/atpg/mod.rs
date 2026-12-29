@@ -104,13 +104,15 @@ mod flow;
 mod launch;
 mod report;
 mod shift;
+mod slack;
 mod transition;
 
-pub use compaction::{compact, merge, Fill};
+pub use compaction::{compact, compact_shifts, merge, CompactShiftsError, Fill};
 pub use flow::{Counters, Flow, TestSet};
 pub use launch::{ShiftTwoFrame, TwoFrame};
 pub use report::{Status, Summary};
-pub use shift::{ShiftAtpg, ShiftOutcome};
+pub use shift::{ShiftAtpg, ShiftFlow, ShiftOutcome, ShiftTestSet};
+pub use slack::{CriticalClass, SlackError, SlackReport, SlackTable, SlackWeighting};
 pub use transition::{
     TransitionAtpg, TransitionFlow, TransitionOutcome, TransitionStatus, TransitionSummary,
     TransitionTestSet,

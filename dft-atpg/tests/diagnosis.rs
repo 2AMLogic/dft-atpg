@@ -33,7 +33,7 @@ use dft_atpg::sim::{Pattern, SimulationError, Tri};
 type Point = (usize, usize);
 
 /// The three counts of one class: matched, missed and extra.
-type Score = (usize, usize, usize);
+type Score = (u64, u64, u64);
 
 /// Every binary input vector as a pattern: input `index` is bit `index`
 /// of the vector, as `common::input_word` numbers them.
@@ -160,7 +160,7 @@ fn score(
         .iter()
         .filter(|&&point| known(point) && !seen.contains(&point))
         .count();
-    (matched, seen.len() - matched, extra)
+    (matched as u64, (seen.len() - matched) as u64, extra as u64)
 }
 
 /// The candidates the oracle expects for `seen`, best first: the index
@@ -297,7 +297,7 @@ fn every_detected_fault_ranks_its_class_first_on_the_log_of_its_own_failures() {
                 .unwrap_or_else(|| panic!("{name}: {fault:?} does not rank first"));
             assert_eq!(
                 (own.matched, own.missed, own.extra),
-                (seen.len(), 0, 0),
+                (seen.len() as u64, 0, 0),
                 "{name}: {fault:?}"
             );
             assert_eq!(first.missed + first.extra, 0, "{name}: {fault:?}");
@@ -360,7 +360,7 @@ fn the_circuits_hold_a_dominated_class_with_a_response_of_its_own() {
                     own_candidate.missed,
                     own_candidate.extra
                 ),
-                (seen.len(), 0, 0),
+                (seen.len() as u64, 0, 0),
                 "{name}: {own:?}"
             );
             assert_eq!(
@@ -413,7 +413,7 @@ fn a_cut_log_keeps_the_true_fault_and_counting_what_came_after_as_passes_loses_i
                 });
                 assert_eq!(
                     (candidate.matched, candidate.missed, candidate.extra),
-                    (kept, 0, 0),
+                    (kept as u64, 0, 0),
                     "{name}: {fault:?}: cut after {kept}"
                 );
 
@@ -430,7 +430,7 @@ fn a_cut_log_keeps_the_true_fault_and_counting_what_came_after_as_passes_loses_i
                 let candidate = candidate_of(&diagnosis, fault).unwrap();
                 assert_eq!(
                     (candidate.matched, candidate.missed, candidate.extra),
-                    (kept, 0, seen.len() - kept),
+                    (kept as u64, 0, (seen.len() - kept) as u64),
                     "{name}: {fault:?}: the failures after the cut are not passes"
                 );
             }
@@ -469,7 +469,7 @@ fn unlisted_scan_cells_do_not_affect_the_ranking() {
             let own = candidate_of(&diagnosis, fault).unwrap();
             assert_eq!(
                 (own.matched, own.missed, own.extra),
-                (seen.len(), 0, 0),
+                (seen.len() as u64, 0, 0),
                 "{order:?}, cut after {cut_after:?}"
             );
             check_ranking(
@@ -964,7 +964,7 @@ fn every_detected_fault_ranks_first_across_several_batches() {
             let own = candidate_of(&diagnosis, fault).unwrap();
             assert_eq!(
                 (own.matched, own.missed, own.extra),
-                (seen.len(), 0, 0),
+                (seen.len() as u64, 0, 0),
                 "{fault:?}"
             );
             assert_eq!(
@@ -1129,7 +1129,7 @@ fn a_stitched_design_is_diagnosed_by_chain_and_position() {
             let own = candidate_of(&diagnosis, fault).unwrap();
             assert_eq!(
                 (own.matched, own.missed, own.extra),
-                (seen.len(), 0, 0),
+                (seen.len() as u64, 0, 0),
                 "{fault:?}"
             );
             assert_eq!(

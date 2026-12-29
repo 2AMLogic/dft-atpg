@@ -112,6 +112,10 @@ fn statistics(decisions: u64, backtracks: u64) -> Statistics {
 const O: Tri = Tri::Zero;
 const I: Tri = Tri::One;
 const X: Tri = Tri::Unknown;
+const ZERO: Value = Value::pair(O, O);
+const ONE: Value = Value::pair(I, I);
+const D: Value = Value::pair(I, O);
+const DBAR: Value = Value::pair(O, I);
 
 /// `y = (a b) c`.
 fn and_chain() -> Netlist {
@@ -126,100 +130,96 @@ fn and_chain() -> Netlist {
 }
 
 #[test]
-fn the_five_values_follow_the_d_calculus() {
+fn gate_values_follow_the_d_calculus() {
     use GateKind::{And, Buf, Mux, Nand, Nor, Not, Or, Xnor, Xor};
-    use Value::{Dbar, One, Zero, D};
     let apply = |kind: GateKind, inputs: &[Value]| {
         let words: Vec<Logic> = inputs.iter().map(|value| value.word()).collect();
         evaluate_gate(kind, &words)
     };
     // Each row is read off the pair of circuits: D is (1, 0), D̄ is (0, 1).
     let rows: &[(GateKind, &[Value], Value)] = &[
-        (Buf, &[Dbar], Dbar),
-        (Not, &[D], Dbar),
-        (And, &[D, One], D),
-        (And, &[D, Zero], Zero),
+        (Buf, &[DBAR], DBAR),
+        (Not, &[D], DBAR),
+        (And, &[D, ONE], D),
+        (And, &[D, ZERO], ZERO),
         (And, &[D, D], D),
-        (And, &[D, Dbar], Zero),
-        (And, &[D, Value::X], Value::X),
-        (And, &[Zero, Value::X], Zero),
-        (Nand, &[D, One], Dbar),
-        (Or, &[D, Zero], D),
-        (Or, &[Dbar, One], One),
-        (Or, &[D, Dbar], One),
-        (Or, &[D, Value::X], Value::X),
-        (Nor, &[D, Zero], Dbar),
-        (Xor, &[D, Zero], D),
-        (Xor, &[D, One], Dbar),
-        (Xor, &[D, D], Zero),
-        (Xor, &[D, Dbar], One),
+        (And, &[D, DBAR], ZERO),
+        (And, &[D, Value::X], Value::pair(X, O)),
+        (And, &[ZERO, Value::X], ZERO),
+        (Nand, &[D, ONE], DBAR),
+        (Or, &[D, ZERO], D),
+        (Or, &[DBAR, ONE], ONE),
+        (Or, &[D, DBAR], ONE),
+        (Or, &[D, Value::X], Value::pair(I, X)),
+        (Nor, &[D, ZERO], DBAR),
+        (Xor, &[D, ZERO], D),
+        (Xor, &[D, ONE], DBAR),
+        (Xor, &[D, D], ZERO),
+        (Xor, &[D, DBAR], ONE),
         (Xor, &[D, Value::X], Value::X),
-        (Xnor, &[D, Zero], Dbar),
-        (Mux, &[D, Zero, Zero], D),
-        (Mux, &[D, Zero, One], Zero),
-        (Mux, &[Zero, One, D], D),
-        (Mux, &[One, Zero, D], Dbar),
+        (Xnor, &[D, ZERO], DBAR),
+        (Mux, &[D, ZERO, ZERO], D),
+        (Mux, &[D, ZERO, ONE], ZERO),
+        (Mux, &[ZERO, ONE, D], D),
+        (Mux, &[ONE, ZERO, D], DBAR),
         (Mux, &[D, D, Value::X], D),
-        (Mux, &[D, Dbar, Value::X], Value::X),
+        (Mux, &[D, DBAR, Value::X], Value::X),
         (Mux, &[D, Value::X, Value::X], Value::X),
     ];
     for &(kind, inputs, expected) in rows {
         assert_eq!(apply(kind, inputs), expected, "{kind} of {inputs:?}");
     }
-    assert_eq!(apply(GateKind::Tie0, &[]), Zero);
-    assert_eq!(apply(GateKind::Tie1, &[]), One);
+    assert_eq!(apply(GateKind::Tie0, &[]), ZERO);
+    assert_eq!(apply(GateKind::Tie1, &[]), ONE);
 }
 
 #[test]
-fn a_gate_value_is_the_two_valued_function_of_each_circuit() {
-    const ALL: [Value; 5] = [Value::Zero, Value::One, Value::X, Value::D, Value::Dbar];
-    let half = |value: Value, faulty: bool| -> u64 {
-        match (value, faulty) {
-            (Value::One, _) | (Value::D, false) | (Value::Dbar, true) => 1,
-            _ => 0,
-        }
-    };
-    let bit = |word: u64| {
-        if word & 1 == 1 {
-            Tri::One
-        } else {
-            Tri::Zero
-        }
-    };
+fn each_half_of_a_gate_matches_single_circuit_simulation() {
     for kind in GateKind::ALL {
         let arity = match kind.arity() {
             Arity::Exactly(count) => count,
             Arity::AtLeast(_) => 3,
         };
-        for index in 0..5usize.pow(arity as u32) {
-            let inputs: Vec<Value> = (0..arity)
-                .map(|position| ALL[index / 5usize.pow(position as u32) % 5])
-                .collect();
-            let words: Vec<Logic> = inputs.iter().map(|value| value.word()).collect();
-            let output = evaluate_gate(kind, &words);
-            // Every way of making the X inputs definite, each to one of
-            // the four definite values.
-            let open: Vec<usize> = (0..arity)
-                .filter(|&position| inputs[position] == Value::X)
-                .collect();
-            for choice in 0..4usize.pow(open.len() as u32) {
-                let mut definite = inputs.clone();
-                for (digit, &position) in open.iter().enumerate() {
-                    definite[position] = [Value::Zero, Value::One, Value::D, Value::Dbar]
-                        [choice / 4usize.pow(digit as u32) % 4];
-                }
-                let good: Vec<u64> = definite.iter().map(|&value| half(value, false)).collect();
-                let faulty: Vec<u64> = definite.iter().map(|&value| half(value, true)).collect();
-                let expected =
-                    Value::pair(bit(word_gate(kind, &good)), bit(word_gate(kind, &faulty)));
-                if open.is_empty() {
-                    assert_eq!(output, expected, "{kind} of {inputs:?}");
-                } else if output != Value::X {
-                    assert_eq!(
-                        output, expected,
-                        "{kind} of {inputs:?} is not X, but {definite:?} disagrees"
-                    );
-                }
+        let mut cases = Vec::new();
+        for mut index in 0..3usize.pow(arity as u32) {
+            let mut inputs = Vec::new();
+            let mut words = Vec::new();
+            let mut completions = Vec::new();
+            for position in 0..arity {
+                let input = Tri::ALL[index % 3];
+                index /= 3;
+                let (word, binary) = match input {
+                    O => (Logic::ZERO, 0),
+                    I => (Logic::ONE, u64::MAX),
+                    X => (Logic::UNKNOWN, input_word(position)),
+                };
+                inputs.push(input);
+                words.push(word);
+                completions.push(binary);
+            }
+            let result = crate::sim::evaluate(kind, &words, 1).lane(0);
+            // Each unknown varies independently across the binary vectors.
+            let expected = match word_gate(kind, &completions) {
+                0 => O,
+                u64::MAX => I,
+                _ => X,
+            };
+            assert_eq!(result, expected, "{kind} of {inputs:?}");
+            cases.push((inputs, result));
+        }
+        // The Cartesian product includes all nine pairs at every pin.
+        for (good, good_result) in &cases {
+            for (faulty, faulty_result) in &cases {
+                let words: Vec<_> = good
+                    .iter()
+                    .zip(faulty)
+                    .map(|(&g, &f)| Value::pair(g, f).word())
+                    .collect();
+                assert_eq!(
+                    evaluate_gate(kind, &words),
+                    Value::pair(*good_result, *faulty_result),
+                    "{kind} of good {good:?}, faulty {faulty:?}"
+                );
             }
         }
     }
@@ -575,13 +575,13 @@ fn the_objective_is_the_input_value_that_passes_the_fault_effect() {
     let mut search = Search::new(&netlist, &scoap, FaultSite::Stem(d0).stuck_at(false));
     assert_eq!(search.analyse(), Status::Objective(d0, true));
     search.decide(0, true, false);
-    assert_eq!(search.values[d0.index()], Value::D);
+    assert_eq!(search.values[d0.index()], D);
     assert_eq!(search.values[y.index()], Value::X);
-    // Either value of d1 leaves y X. The select at 0 puts D on y.
+    // Either value of d1 leaves y unresolved. The select at 0 puts D on y.
     assert_eq!(search.analyse(), Status::Objective(s, false));
     assert_eq!(search.frontier, [driver(&netlist, "y")]);
     search.decide(2, false, false);
-    assert_eq!(search.values[y.index()], Value::D);
+    assert_eq!(search.values[y.index()], D);
     assert_eq!(search.analyse(), Status::Detected);
 
     // An AND passes D only with its other inputs at 1.
@@ -591,11 +591,34 @@ fn the_objective_is_the_input_value_that_passes_the_fault_effect() {
     let mut search = Search::new(&netlist, &scoap, FaultSite::Stem(a).stuck_at(true));
     assert_eq!(search.analyse(), Status::Objective(a, false));
     search.decide(0, false, false);
-    assert_eq!(search.values[a.index()], Value::Dbar);
+    assert_eq!(search.values[a.index()], DBAR);
     assert_eq!(
         search.analyse(),
         Status::Objective(net(&netlist, "b"), true)
     );
+}
+
+#[test]
+fn a_partial_objective_follows_the_faulty_circuit_through_both_muxes() {
+    let mut builder = NetlistBuilder::new();
+    let t = input(&mut builder, "t");
+    let r = input(&mut builder, "r");
+    let x = input(&mut builder, "x");
+    let y = input(&mut builder, "y");
+    let s = gate(&mut builder, "s", GateKind::And, &[t, r]);
+    let m = gate(&mut builder, "m", GateKind::Mux, &[x, y, s]);
+    let p = gate(&mut builder, "p", GateKind::Mux, &[m, t, s]);
+    let z = gate(&mut builder, "z", GateKind::Xor, &[s, p]);
+    observe(&mut builder, &[z]);
+    let netlist = build(builder);
+    let fault = FaultSite::Stem(s).stuck_at(false);
+
+    // Activating s sets t = r = 1. Then m = y/x, p = 1/x and z = 0/x.
+    // Resolving p to 1/0 would cancel D in the XOR. Only 1/1 passes it.
+    // The faulty select reads 0 at both muxes, even where m is X/X.
+    let (outcome, counts) = generate(&netlist, fault, Limits::none());
+    assert_eq!(outcome, detected(&[I, I, I, X]));
+    assert_eq!(counts, statistics(3, 0));
 }
 
 #[test]
@@ -606,10 +629,10 @@ fn a_d_frontier_with_no_x_path_is_blocked() {
     let mut search = Search::new(&netlist, &scoap, FaultSite::Stem(a).stuck_at(false));
     // c = 0 fixes y = (a b) c at 0 whatever n = a b becomes.
     search.decide(2, false, false);
-    assert_eq!(search.values[net(&netlist, "y").index()], Value::Zero);
+    assert_eq!(search.values[net(&netlist, "y").index()], ZERO);
     search.decide(0, true, false);
-    assert_eq!(search.values[a.index()], Value::D);
-    assert_eq!(search.values[net(&netlist, "n").index()], Value::X);
+    assert_eq!(search.values[a.index()], D);
+    assert_eq!(search.values[net(&netlist, "n").index()], Value::pair(X, O));
     // n's gate is a D-frontier, but nothing X leads from n to an output.
     assert_eq!(search.analyse(), Status::Blocked);
     assert_eq!(search.frontier, [driver(&netlist, "n")]);
@@ -644,11 +667,92 @@ fn the_x_path_check_prunes_a_path_closed_by_a_constant() {
 }
 
 #[test]
+fn reconvergent_parity_is_exhausted_with_one_backtrack() {
+    use crate::atpg::{Atpg, Outcome::Redundant};
+
+    // y = (s AND parity) AND !s. Once s = 1, the first AND is X/0
+    // and !s is 0/1. Neither circuit's output depends on the parity.
+    let mut builder = NetlistBuilder::new();
+    let s = input(&mut builder, "s");
+    let bits: Vec<_> = (0..12)
+        .map(|i| input(&mut builder, &format!("b{i}")))
+        .collect();
+    let parity = gate(&mut builder, "parity", GateKind::Xor, &bits);
+    let masked = gate(&mut builder, "masked", GateKind::And, &[s, parity]);
+    let inverted = gate(&mut builder, "inverted", GateKind::Not, &[s]);
+    let y = gate(&mut builder, "y", GateKind::And, &[masked, inverted]);
+    observe(&mut builder, &[y]);
+    let netlist = build(builder);
+    let fault = FaultSite::Stem(s).stuck_at(false);
+    let bounded = Limits {
+        backtracks: Some(1),
+        ..Limits::none()
+    };
+    for limits in [Limits::none(), bounded] {
+        assert_eq!(
+            generate(&netlist, fault, limits),
+            (Outcome::Unresolved(Unresolved::Exhausted), statistics(1, 1))
+        );
+    }
+    assert_eq!(
+        Atpg::new(&netlist).podem_limits(bounded).generate(fault),
+        Redundant
+    );
+}
+
+#[test]
+fn reconvergent_dead_output_is_pruned_in_one_and_two_frames() {
+    use crate::atpg::TwoFrame;
+    use crate::sim::TransitionSimulator;
+
+    // q is a scan cell that captures 1. Its first output cannot show
+    // the fault, and its second output shows it whenever b = 0.
+    let mut builder = NetlistBuilder::new();
+    let b = input(&mut builder, "b");
+    let c = input(&mut builder, "c");
+    let q = builder.net("q");
+    let one = gate(&mut builder, "one", GateKind::Tie1, &[]);
+    builder.add_scan_cell(q, one);
+    let side = gate(&mut builder, "side", GateKind::Or, &[b, c]);
+    let masked = gate(&mut builder, "masked", GateKind::And, &[q, side]);
+    let inverted = gate(&mut builder, "inverted", GateKind::Not, &[q]);
+    let dead = gate(&mut builder, "dead", GateKind::And, &[masked, inverted]);
+    let live = gate(&mut builder, "live", GateKind::Or, &[q, b]);
+    observe(&mut builder, &[dead, live]);
+    let netlist = build(builder);
+    let site = FaultSite::Stem(q);
+    let stuck = site.stuck_at(false);
+    let slow = site.slow_to_rise();
+    let frames = TwoFrame::new(&netlist, slow);
+    let check = |circuit: &Netlist, fault, load| {
+        let (outcome, counts) = generate(circuit, fault, Limits::none());
+        let Outcome::Detected(pattern) = outcome else {
+            panic!("expected a detection");
+        };
+        assert_eq!(counts, statistics(2, 0));
+        assert_eq!(pattern.values(), [O, X, load]);
+        assert!(replay_detects(circuit, fault, &pattern));
+        pattern
+    };
+    // The stuck-at test sets q = 1 to activate, then b = 0 to propagate.
+    check(&netlist, stuck, I);
+    // Frame 2 already has q = 1. Set b = 0 and scan in q = 0 for the rise.
+    let pattern = check(frames.netlist(), frames.fault(), O);
+    let mut simulator = TransitionSimulator::with_faults(&netlist, [slow]);
+    simulator.simulate(&[pattern]).unwrap();
+    assert!(simulator.detected(slow));
+}
+
+#[test]
 fn backtracking_restores_the_implied_values() {
     let netlist = ripple_adder(2);
     let scoap = Scoap::new(&netlist);
     let fault = stem(&netlist, "h0").stuck_at(true);
     let mut search = Search::new(&netlist, &scoap, fault);
+    assert_eq!(
+        search.values[net(&netlist, "h0").index()],
+        Value::pair(X, I)
+    );
     let start = search.values.clone();
     let mut snapshots = vec![(search.values.clone(), search.assignment.clone())];
     for (input, value) in [(1, true), (2, true), (0, false), (3, true)] {
@@ -657,7 +761,7 @@ fn backtracking_restores_the_implied_values() {
         snapshots.push((search.values.clone(), search.assignment.clone()));
     }
     // a0 = b0 = 1 makes the half sum 0, which the fault turns into D̄.
-    assert_eq!(search.values[net(&netlist, "h0").index()], Value::Dbar);
+    assert_eq!(search.values[net(&netlist, "h0").index()], DBAR);
     assert_ne!(search.values, start);
     while let Some(decision) = search.decisions.pop() {
         snapshots.pop();

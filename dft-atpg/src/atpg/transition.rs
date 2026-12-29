@@ -50,6 +50,17 @@
 //! aborted representative leaves its whole class aborted, where the
 //! uncollapsed run might still have found a test for another member.
 //!
+//! # Slack
+//!
+//! [`TransitionFlow::slack`] supplies setup slack for the fault sites. The
+//! targets are then taken by ascending class slack, ties by raw fault
+//! order and unannotated classes last, and the run also produces a
+//! [`SlackReport`]; [`SlackTable`] says what a slack is and how it is
+//! weighed. Budgets are per target, so the order changes which fault is
+//! asked first, and with it fault dropping, cube merging and the patterns,
+//! but gives no fault more budget. Reverse-order compaction may reorder
+//! what the targets produced. Without slack the flow is as described above.
+//!
 //! ```
 //! use dft_atpg::atpg::TransitionFlow;
 //! use dft_atpg::fault::{GateKind, NetlistBuilder};
@@ -75,13 +86,15 @@
 
 use std::slice;
 
-use super::compaction::{compact_transitions, Cubes, Fill};
+use super::compaction::{compact_transitions, Cube, Cubes, Fill};
 use super::report::{line, percentage};
-use super::{Aborted, Atpg, Counters, Outcome, Statistics, TwoFrame};
+use super::{
+    Aborted, Atpg, Counters, Outcome, SlackReport, SlackTable, SlackWeighting, Statistics, TwoFrame,
+};
 use crate::fault::{transition_faults, CollapsedTransitionFaults, Netlist, TransitionFault};
 use crate::podem;
 use crate::sat;
-use crate::sim::{Pattern, TransitionSimulator};
+use crate::sim::{LaunchScheme, Pattern, TransitionSimulator};
 
 /// The `schema` value of the transition coverage report.
 const SCHEMA: &str = "dft-atpg/transition-coverage/2";
@@ -175,8 +188,10 @@ impl<'a> TransitionAtpg<'a> {
 pub enum TransitionStatus {
     /// A final binary pattern detects it.
     Detected,
-    /// No pattern detects it under launch on capture with held primary
-    /// inputs.
+    /// No test detects it under the launch scheme of the run with held
+    /// primary inputs: launch on capture for a [`TransitionFlow`], and
+    /// launch on shift with the chains of the stitched design for a
+    /// [`ShiftFlow`](super::ShiftFlow).
     Untestable,
     /// No verdict was reached, and no final pattern detects it.
     Aborted(Aborted),
@@ -189,6 +204,7 @@ pub struct TransitionFlow<'a> {
     fill: Fill,
     compaction: bool,
     collapse: bool,
+    slack: Option<(SlackTable<'a>, SlackWeighting, usize)>,
 }
 
 impl<'a> TransitionFlow<'a> {
@@ -200,6 +216,7 @@ impl<'a> TransitionFlow<'a> {
             fill: Fill::DEFAULT,
             compaction: true,
             collapse: true,
+            slack: None,
         }
     }
 
@@ -240,117 +257,268 @@ impl<'a> TransitionFlow<'a> {
         self
     }
 
+    /// Orders the targets by class slack from `table`. The
+    /// [`slack report`](TransitionTestSet::slack_report) lists at most
+    /// `report_limit` undetected critical classes and computes coverage
+    /// using `weighting` and each fault's own annotation. A zero limit
+    /// keeps the metrics and omits the entries.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `table` was made for a different netlist.
+    pub fn slack(
+        mut self,
+        table: SlackTable<'a>,
+        weighting: SlackWeighting,
+        report_limit: usize,
+    ) -> Self {
+        assert!(
+            table.netlist() == self.atpg.netlist(),
+            "the slack table is for another netlist"
+        );
+        self.slack = Some((table, weighting, report_limit));
+        self
+    }
+
     /// Generates, drops, compacts and reports.
-    pub fn run(mut self) -> TransitionTestSet {
-        let netlist = self.atpg.netlist();
-        let num_nets = netlist.num_nets();
-        let faults: Vec<TransitionFault> = transition_faults(netlist).collect();
-        let classes = CollapsedTransitionFaults::new(netlist);
-        let collapse = self.collapse;
-        // The target that stands for `fault`: the representative of its
-        // class, or the fault itself.
-        let target = |fault: TransitionFault| {
-            if collapse {
-                classes.mapping(fault).representative
-            } else {
-                fault
-            }
-        };
-        let targets: Vec<TransitionFault> = if collapse {
-            classes.representatives().to_vec()
-        } else {
-            faults.clone()
-        };
-        let mut simulator = TransitionSimulator::with_faults(netlist, targets.iter().copied());
-        // What the generator concluded, for a target it was asked about,
-        // at the target's position among `faults`.
-        let mut verdicts: Vec<Option<TransitionStatus>> = vec![None; faults.len()];
-        let mut cubes = Cubes::default();
-        let mut asked = 0;
-        for &fault in &targets {
-            if simulator.detected(fault) {
-                continue;
-            }
-            asked += 1;
-            let verdict = &mut verdicts[fault.index(num_nets)];
-            match self.atpg.generate(fault) {
-                TransitionOutcome::Detected(test) => {
-                    let cube = if self.compaction {
-                        cubes.add(test)
-                    } else {
-                        cubes.add_complete(test, self.fill)
-                    };
-                    // A merged or filled cube is a completion of the
-                    // confirmed test, so it detects the target too.
-                    simulator
-                        .simulate(slice::from_ref(cubes.get(cube)))
-                        .expect("a test cube holds one value per combinational input");
-                    if !simulator.detected(fault) {
-                        if !self.compaction {
-                            cubes.pop();
-                        }
-                        *verdict = Some(TransitionStatus::Aborted(Aborted::UnverifiedModel));
-                    }
-                }
-                TransitionOutcome::Untestable => *verdict = Some(TransitionStatus::Untestable),
-                TransitionOutcome::Aborted(why) => *verdict = Some(TransitionStatus::Aborted(why)),
-            }
-        }
-        let filled = cubes.finish(self.fill);
-        let cube_count = filled.len();
-        let patterns = if self.compaction {
-            compact_transitions(netlist, &filled)
-                .expect("a test cube holds one value per combinational input")
-        } else {
-            filled
-        };
-        // Over every fault: a class is detected exactly when a final
-        // pattern detects any of its members.
-        let mut replay = TransitionSimulator::new(netlist);
-        replay
-            .simulate(&patterns)
-            .expect("a final pattern holds one value per combinational input");
-        let statuses: Vec<TransitionStatus> = faults
-            .iter()
-            .map(|&fault| {
-                if replay.detected(fault) {
-                    TransitionStatus::Detected
-                } else {
-                    // A dropped target the final patterns do not detect
-                    // is an error of this integration, reported as such.
-                    verdicts[target(fault).index(num_nets)]
-                        .unwrap_or(TransitionStatus::Aborted(Aborted::UnverifiedModel))
-                }
-            })
-            .collect();
-        let summary = TransitionSummary::new(&classes, &statuses, patterns.len());
-        TransitionTestSet {
-            faults,
-            classes,
-            patterns,
-            statuses,
-            summary,
-            counters: Counters {
-                targets: asked,
-                cubes: cube_count,
-                generator: self.atpg.statistics(),
+    pub fn run(self) -> TransitionTestSet {
+        let mut scheme = OnCapture(self.atpg);
+        run_flow(
+            &mut scheme,
+            Settings {
+                fill: self.fill,
+                compaction: self.compaction,
+                collapse: self.collapse,
+                slack: self.slack,
             },
-        }
+        )
     }
 }
 
-/// What one [`TransitionFlow::run`] produced.
+/// What a transition flow needs of its launch scheme.
+pub(super) trait Scheme<'a> {
+    /// A test of the scheme.
+    type Test: Cube + Clone;
+    /// The fault simulator of the scheme.
+    type Simulator;
+    /// The launch scheme the report names.
+    const SCHEME: LaunchScheme;
+
+    fn netlist(&self) -> &'a Netlist;
+    /// A test for `fault`, or the status that says why there is none.
+    fn generate(&mut self, fault: TransitionFault) -> Result<Self::Test, TransitionStatus>;
+    /// A fresh simulator that holds `faults`.
+    fn simulator(&self, faults: &[TransitionFault]) -> Self::Simulator;
+    /// Simulates `tests`, which this flow made and so fit the netlist.
+    fn simulate(simulator: &mut Self::Simulator, tests: &[Self::Test]);
+    fn detected(simulator: &Self::Simulator, fault: TransitionFault) -> bool;
+    /// Reverse-order compaction over every transition fault.
+    fn compact(&self, tests: &[Self::Test]) -> Vec<Self::Test>;
+    fn statistics(&self) -> Statistics;
+}
+
+struct OnCapture<'a>(TransitionAtpg<'a>);
+
+impl<'a> Scheme<'a> for OnCapture<'a> {
+    type Test = Pattern;
+    type Simulator = TransitionSimulator<'a>;
+    const SCHEME: LaunchScheme = LaunchScheme::OnCapture;
+
+    fn netlist(&self) -> &'a Netlist {
+        self.0.netlist()
+    }
+
+    fn generate(&mut self, fault: TransitionFault) -> Result<Pattern, TransitionStatus> {
+        match self.0.generate(fault) {
+            TransitionOutcome::Detected(test) => Ok(test),
+            TransitionOutcome::Untestable => Err(TransitionStatus::Untestable),
+            TransitionOutcome::Aborted(why) => Err(TransitionStatus::Aborted(why)),
+        }
+    }
+
+    fn simulator(&self, faults: &[TransitionFault]) -> Self::Simulator {
+        TransitionSimulator::with_faults(self.netlist(), faults.iter().copied())
+    }
+
+    fn simulate(simulator: &mut Self::Simulator, tests: &[Pattern]) {
+        simulator
+            .simulate(tests)
+            .expect("a test cube holds one value per combinational input");
+    }
+
+    fn detected(simulator: &Self::Simulator, fault: TransitionFault) -> bool {
+        simulator.detected(fault)
+    }
+
+    fn compact(&self, tests: &[Pattern]) -> Vec<Pattern> {
+        compact_transitions(self.netlist(), tests)
+            .expect("a test cube holds one value per combinational input")
+    }
+
+    fn statistics(&self) -> Statistics {
+        self.0.statistics()
+    }
+}
+
+/// The settings every transition flow has.
+pub(super) struct Settings<'a> {
+    pub(super) fill: Fill,
+    pub(super) compaction: bool,
+    pub(super) collapse: bool,
+    pub(super) slack: Option<(SlackTable<'a>, SlackWeighting, usize)>,
+}
+
+/// Generates, drops, compacts and reports under the launch scheme of
+/// `scheme`.
+pub(super) fn run_flow<'a, S: Scheme<'a>>(
+    scheme: &mut S,
+    settings: Settings<'a>,
+) -> TransitionTestSet<S::Test> {
+    let netlist = scheme.netlist();
+    let num_nets = netlist.num_nets();
+    let faults: Vec<TransitionFault> = transition_faults(netlist).collect();
+    let classes = CollapsedTransitionFaults::new(netlist);
+    let collapse = settings.collapse;
+    // The target that stands for `fault`: the representative of its
+    // class, or the fault itself.
+    let target = |fault: TransitionFault| {
+        if collapse {
+            classes.mapping(fault).representative
+        } else {
+            fault
+        }
+    };
+    let mut targets: Vec<TransitionFault> = if collapse {
+        classes.representatives().to_vec()
+    } else {
+        faults.clone()
+    };
+    let slack = settings.slack.map(|(table, weighting, limit)| {
+        let class_slacks = table.order_targets(&classes, &mut targets);
+        (table, weighting, limit, class_slacks)
+    });
+    let mut simulator = scheme.simulator(&targets);
+    // What the generator concluded, for a target it was asked about,
+    // at the target's position among `faults`.
+    let mut verdicts: Vec<Option<TransitionStatus>> = vec![None; faults.len()];
+    let mut cubes = Cubes::<S::Test>::default();
+    // Shift drops faults using filled tests in both modes. Changing what
+    // the simulator sees during generation can change how many new tests
+    // are needed. Keep the merged cubes as a candidate for compaction.
+    let merge_while_dropping = settings.compaction && S::SCHEME == LaunchScheme::OnCapture;
+    let mut merged_cubes = (settings.compaction && !merge_while_dropping).then(Cubes::default);
+    let mut asked = 0;
+    for &fault in &targets {
+        if S::detected(&simulator, fault) {
+            continue;
+        }
+        asked += 1;
+        let verdict = &mut verdicts[fault.index(num_nets)];
+        match scheme.generate(fault) {
+            Ok(test) => {
+                let (cube, unmerged) = if merge_while_dropping {
+                    (cubes.add(test), None)
+                } else {
+                    (cubes.add_complete(&test, settings.fill), Some(test))
+                };
+                // A merged or filled cube is a completion of the
+                // confirmed test, so it detects the target too.
+                S::simulate(&mut simulator, slice::from_ref(cubes.get(cube)));
+                if !S::detected(&simulator, fault) {
+                    if !merge_while_dropping {
+                        cubes.pop();
+                    }
+                    *verdict = Some(TransitionStatus::Aborted(Aborted::UnverifiedModel));
+                } else if let (Some(merged), Some(test)) = (&mut merged_cubes, unmerged) {
+                    merged.add(test);
+                }
+            }
+            Err(status) => *verdict = Some(status),
+        }
+    }
+    let filled = cubes.finish(settings.fill);
+    let mut cube_count = filled.len();
+    let mut patterns = if settings.compaction {
+        scheme.compact(&filled)
+    } else {
+        filled
+    };
+    if let Some(merged) = merged_cubes {
+        let alternatives = merged.finish(settings.fill);
+        if alternatives.len() < cube_count {
+            // Keep the original detectors available. Reverse replay tries
+            // the merged alternatives first, and the originals can still
+            // catch faults that a different fill missed.
+            let mut combined = patterns.clone();
+            combined.extend(alternatives);
+            let candidate = scheme.compact(&combined);
+            if candidate.len() < patterns.len() {
+                cube_count = combined.len();
+                patterns = candidate;
+            }
+        }
+    }
+    // Over every fault: a class is detected exactly when a final
+    // pattern detects any of its members.
+    let mut replay = scheme.simulator(&faults);
+    S::simulate(&mut replay, &patterns);
+    let statuses: Vec<TransitionStatus> = faults
+        .iter()
+        .map(|&fault| {
+            if S::detected(&replay, fault) {
+                TransitionStatus::Detected
+            } else {
+                // A dropped target the final patterns do not detect
+                // is an error of this integration, reported as such.
+                verdicts[target(fault).index(num_nets)]
+                    .unwrap_or(TransitionStatus::Aborted(Aborted::UnverifiedModel))
+            }
+        })
+        .collect();
+    let summary = TransitionSummary::new(S::SCHEME, &classes, &statuses, patterns.len());
+    let slack_report = slack.map(|(table, weighting, limit, class_slacks)| {
+        SlackReport::new(
+            S::SCHEME,
+            &table,
+            weighting,
+            limit,
+            &statuses,
+            &class_slacks,
+            &targets,
+        )
+    });
+    TransitionTestSet {
+        slack_report,
+        faults,
+        classes,
+        patterns,
+        statuses,
+        summary,
+        counters: Counters {
+            targets: asked,
+            cubes: cube_count,
+            generator: scheme.statistics(),
+        },
+    }
+}
+
+/// What one [`TransitionFlow::run`] produced. With [`ShiftPattern`] tests
+/// it is what one [`ShiftFlow::run`](super::ShiftFlow::run) produced, a
+/// [`ShiftTestSet`](super::ShiftTestSet).
+///
+/// [`ShiftPattern`]: crate::sim::ShiftPattern
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TransitionTestSet {
+pub struct TransitionTestSet<T = Pattern> {
     faults: Vec<TransitionFault>,
     classes: CollapsedTransitionFaults,
-    patterns: Vec<Pattern>,
+    patterns: Vec<T>,
     statuses: Vec<TransitionStatus>,
     summary: TransitionSummary,
     counters: Counters,
+    slack_report: Option<SlackReport>,
 }
 
-impl TransitionTestSet {
+impl<T> TransitionTestSet<T> {
     /// Returns every transition fault, in the order of
     /// [`transition_faults`].
     pub fn faults(&self) -> &[TransitionFault] {
@@ -364,9 +532,10 @@ impl TransitionTestSet {
         &self.classes
     }
 
-    /// Returns the final binary patterns, in the order of
-    /// [`Netlist::combinational_inputs`].
-    pub fn patterns(&self) -> &[Pattern] {
+    /// Returns the final binary patterns. A launch-on-capture pattern is in
+    /// the order of [`Netlist::combinational_inputs`]; a launch-on-shift
+    /// test holds such a pattern and one pushed-out bit per chain.
+    pub fn patterns(&self) -> &[T] {
         &self.patterns
     }
 
@@ -379,6 +548,13 @@ impl TransitionTestSet {
     /// Returns the counts of the report.
     pub fn summary(&self) -> TransitionSummary {
         self.summary
+    }
+
+    /// Returns the slack-aware report, if the run was given slack with
+    /// [`TransitionFlow::slack`] or
+    /// [`ShiftFlow::slack`](super::ShiftFlow::slack).
+    pub fn slack_report(&self) -> Option<&SlackReport> {
+        self.slack_report.as_ref()
     }
 
     /// Returns the counters of the run.
@@ -408,17 +584,21 @@ pub struct TransitionSummary {
     pub collapsed_faults: usize,
     /// Faults the final patterns detect, every member of a class counted.
     pub detected: usize,
-    /// Faults proved to have no test under launch on capture with held
-    /// primary inputs.
+    /// Faults proved to have no test under the launch scheme of the run
+    /// with held primary inputs: launch on capture, or launch on shift with
+    /// the chains of the stitched design.
     pub untestable: usize,
     /// Faults left without a verdict and undetected.
     pub aborted: usize,
     /// Final binary patterns.
     pub pattern_count: usize,
+    /// The launch scheme of the run.
+    scheme: LaunchScheme,
 }
 
 impl TransitionSummary {
     fn new(
+        scheme: LaunchScheme,
         classes: &CollapsedTransitionFaults,
         statuses: &[TransitionStatus],
         pattern_count: usize,
@@ -433,7 +613,14 @@ impl TransitionSummary {
             untestable: count(|status| *status == TransitionStatus::Untestable),
             aborted: count(|status| matches!(status, TransitionStatus::Aborted(_))),
             pattern_count,
+            scheme,
         }
+    }
+
+    /// Returns the launch scheme of the run, which
+    /// [`untestable`](Self::untestable) is relative to.
+    pub fn scheme(&self) -> LaunchScheme {
+        self.scheme
     }
 
     /// Returns `100 × detected / total_faults`, or 100 without a fault.
@@ -453,16 +640,17 @@ impl TransitionSummary {
     /// Returns the report as one JSON object with a fixed key order, one
     /// member per line. `launch_scheme` and `primary_inputs` say what
     /// `untestable` is relative to: a fault counted there has no test under
-    /// launch on capture with held primary inputs, and another launch
-    /// scheme may still test it. `total_faults` is the full universe and
-    /// `collapsed_faults` the classes it forms; every other count is over
-    /// the full universe.
+    /// that launch scheme, `launch-on-capture` or `launch-on-shift`, with
+    /// held primary inputs (and, on shift, the chains of the stitched
+    /// design), and the other scheme may still test it. `total_faults` is
+    /// the full universe and `collapsed_faults` the classes it forms; every
+    /// other count is over the full universe.
     pub fn json(&self) -> String {
         let mut json = String::from("{\n");
         line(&mut json, format_args!("\"schema\": \"{SCHEMA}\","));
         line(
             &mut json,
-            format_args!("\"launch_scheme\": \"launch-on-capture\","),
+            format_args!("\"launch_scheme\": \"launch-on-{}\",", self.scheme.name()),
         );
         line(&mut json, format_args!("\"primary_inputs\": \"held\","));
         line(

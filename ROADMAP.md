@@ -66,7 +66,14 @@ from the failing responses of an at-speed test
 ([`dft-atpg/src/diagnosis/transition.rs`](dft-atpg/src/diagnosis/transition.rs)):
 every transition fault class is simulated over the two frames of each
 test, launch on capture or on shift, against the failures a tester saw and
-ranked. Slack weighting has no issue yet.
+ranked. #128 orders the launch-on-capture targets by setup slack, from
+`chronos` guidance or per site and edge, and reports slack-weighted
+transition coverage
+([`dft-atpg/src/atpg/slack.rs`](dft-atpg/src/atpg/slack.rs)). #134 runs
+launch on shift over every transition fault of a design, with fault
+dropping, compaction over the load and the pushed-out bits, and the same
+slack ordering and coverage report
+([`dft-atpg/src/atpg/shift.rs`](dft-atpg/src/atpg/shift.rs)).
 
 ## Now
 
@@ -94,7 +101,9 @@ The rest of milestone 1 (#1), each waiting on #5:
 
 Then milestone 2 (#2), stuck-at ATPG:
 
-- #9 Bounded five-valued PODEM with SCOAP-guided search.
+- #9 Bounded five-valued PODEM with SCOAP-guided search. #135 extends
+  the shared PODEM engine to all nine good/faulty pairs for stuck-at
+  and both two-frame transition-delay searches.
 - #11 Tseitin CNF fault miters and SAT fallback, on the solver from #10.
 - #12 Fault dropping, X-aware pattern compaction and deterministic JSON
   coverage reports.
@@ -107,23 +116,17 @@ Then milestone 2 (#2), stuck-at ATPG:
   stuck-at oracle (after #12, #13 and #14). This closes #3.
 - The parts of [`README.md` §The plan](README.md#the-plan) that no issue
   covers yet:
-  - Milestone 2's 9-valued implication engine. #9 scopes five values only.
   - Milestone 3's check of non-scan equivalence through `formal-lec`: #120
     runs `formal-lec comb` as an external black-box binary on the fixtures
     of #13, written as flat netlists from the `Design` API. Not covered by
     any issue: the Verilog that `Stitched::verilog` writes, whose `always`
     blocks are outside what the reader of `formal-lec` takes.
-  - Milestone 4, started by #53 (transition faults and launch-on-capture
-    two-frame fault simulation), #67 (launch-on-capture test generation),
-    #72 (launch-on-shift simulation), #106 (launch-on-shift test
-    generation), #113 (launch-on-shift testbench export), #114
-    (transition fault collapsing) and #118 (launch on shift in the STIL
-    writer): optional `chronos` slack-weighted small-delay prioritisation.
   - Milestone 5's IEEE 1450 STIL export, parallel-load scan testbenches, the
     `iapyx` oracle run, and the rest of the fault dictionary / backtrace
     diagnosis: #69 ranks stuck-at classes from a failure log, #119 ranks
-    transition classes from the failures of an at-speed test, and a stored
-    dictionary, bridging and open fault diagnosis have no issue yet.
+    transition classes from the failures of an at-speed test, #129 stores
+    either as a fault dictionary that answers failure logs without
+    simulating, and bridging and open fault diagnosis have no issue yet.
 
 ## Blocked and waiting
 
@@ -165,4 +168,3 @@ Ruled out by [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`CLAUDE.md`](CLAUDE.md):
 2. Milestone 5 names IEEE 1450 STIL export, parallel-load testbenches and a fault dictionary / backtrace diagnosis locator, but #3 covers only serial Verilog replay. Which of the three comes first after #15, and is diagnosis in scope for the first usable release?
 3. Milestone 3 says scan insertion is verified "via `formal-lec`-compatible miters", while #13 accepts on simulation of a fixture. #120 settles the miter format: flat structural Verilog over a small Liberty library, compared by `formal-lec comb` as an external black-box binary. Is a check of the Verilog that `Stitched::verilog` writes also required, which needs a reader for its `always` blocks?
 4. The README names both `iapyx` and Icarus Verilog as oracles, but every filed oracle test (#14, #15) uses only `iverilog`/`vvp`. Is an `iapyx` fault-injected run required before a milestone is called done, or is Icarus alone sufficient for now?
-5. Milestone 2 names a 9-valued implication engine alongside the 5-valued one; #9 scopes five values only. Is the 9-valued engine part of stuck-at ATPG, or does it belong with the two-frame transition-delay work in milestone 4?

@@ -11,5 +11,11 @@ readme = "README.md"
 keywords = ["eda", "dft", "atpg", "fault-simulation", "scan-chain"]
 categories = ["science", "command-line-utilities"]
 
+[[bin]]
+name = "dft-atpg"
+path = "src/main.rs"
+# The library documents `dft_atpg` already.
+doc = false
+
 [dev-dependencies]
 serde_json = "1"

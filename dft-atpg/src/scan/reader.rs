@@ -1,19 +1,34 @@
-//! Sequential-aware structural Verilog reader layered over
-//! [`dft_atpg::fault::parse_verilog`] and [`dft_atpg::scan::DesignBuilder`].
+//! The mapped structural Verilog reader for sequential designs, layered over
+//! [`parse_verilog`] and [`DesignBuilder`].
 //!
-//! Combinational modules (and modules pre-cut with `DFT_SCAN`) pass straight to
-//! [`parse_verilog`]. Modules instantiating clocked gate-level flip-flops
-//! (`DFF` / `\$_DFF_P_`, `DFF_N` / `\$_DFF_N_`, `SDFF` / `\$_SDFF_PP0_`,
-//! `SDFF1` / `\$_SDFF_PP1_`, `DFFR` / `ADFF` / `\$_DFF_PP0_`,
-//! `DFFS` / `ADFF1` / `\$_DFF_PP1_`) are lowered to `DFT_SCAN` cuts for
-//! structural validation and then assembled into a [`dft_atpg::scan::Design`]
-//! carrying each flip-flop's clock edge and synchronous/asynchronous reset.
-//! The flip-flops are found among the tokens of
-//! [`dft_atpg::fault::tokenize_verilog`], the lexer [`parse_verilog`] reads,
-//! so both agree on what is lexable.
+//! # The supported subset
+//!
+//! The module syntax and the combinational cells are those of
+//! [`fault`](crate::fault::parse_verilog)'s mapped subset. To it this reader
+//! adds these clocked gate-level flip-flops, connected by named pins:
+//!
+//! | Cell | Pins | Behaviour |
+//! |---|---|---|
+//! | `DFF`, `\$_DFF_P_` | `C`, `D`, `Q` | rising edge |
+//! | `DFF_N`, `\$_DFF_N_` | `C`, `D`, `Q` | falling edge |
+//! | `SDFF`, `\$_SDFF_PP0_` | `C`, `R`, `D`, `Q` | rising edge, synchronous reset to 0 |
+//! | `SDFF1`, `\$_SDFF_PP1_` | `C`, `R`, `D`, `Q` | rising edge, synchronous reset to 1 |
+//! | `DFFR`, `ADFF`, `\$_DFF_PP0_` | `C`, `R`, `D`, `Q` | rising edge, asynchronous reset to 0 |
+//! | `DFFS`, `ADFF1`, `\$_DFF_PP1_` | `C`, `R`, `D`, `Q` | rising edge, asynchronous reset to 1 |
+//!
+//! Reading a design says nothing about whether it can be scanned:
+//! [`Design::drc`] refuses falling edges, asynchronous resets and every name
+//! that is not a plain identifier, which includes vector bits and constants.
+//!
+//! Combinational modules (and modules pre-cut with `DFT_SCAN`) pass straight
+//! to [`parse_verilog`]. A module with flip-flops is lowered to `DFT_SCAN`
+//! cuts for structural validation and then assembled into a [`Design`]
+//! carrying each flip-flop's clock edge and reset. The flip-flops are found
+//! among the tokens of [`tokenize_verilog`], the lexer [`parse_verilog`]
+//! reads, so both agree on what is lexable.
 
-use dft_atpg::fault::{parse_verilog, tokenize_verilog, NetId, Netlist, VerilogToken};
-use dft_atpg::scan::{Clock, ClockEdge, Design, DesignBuilder, Reset};
+use super::{Clock, ClockEdge, Design, DesignBuilder, Reset};
+use crate::fault::{parse_verilog, tokenize_verilog, NetId, Netlist, VerilogToken};
 
 /// Parsed structural Verilog module: either a clocked sequential [`Design`]
 /// eligible for scan DRC and chain stitching, or a combinational / pre-cut
@@ -516,7 +531,7 @@ mod tests {
     #[test]
     fn source_without_a_module_header_reports_the_core_parser_error() {
         for source in ["", "module", "wire a;", "module ( a );\nendmodule\n"] {
-            let expected = dft_atpg::fault::parse_verilog(source)
+            let expected = crate::fault::parse_verilog(source)
                 .expect_err(source)
                 .to_string();
             assert_eq!(parse_structural_module(source).err(), Some(expected));

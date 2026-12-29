@@ -67,8 +67,9 @@
 
 use std::collections::BTreeSet;
 
+use dft_atpg::atpg::{ShiftFlow, ShiftTestSet, TransitionFlow, TransitionStatus};
 use dft_atpg::export::{
-    launch_on_capture, launch_on_shift, Capture, Expect, LaunchError, Pattern as ScanTest,
+    launch_on_capture, launch_on_shift, Capture, Expect, LaunchError, Pattern as ScanTest, Stil,
     Testbench,
 };
 use dft_atpg::fault::{
@@ -545,6 +546,138 @@ fn icarus_detects_exactly_the_transition_faults_launch_on_shift_reports() {
             rejected.len()
         ));
         assert_eq!(rejected, detected, "{}", design.module());
+    }
+}
+
+// --- The launch-on-shift flow -----------------------------------------------
+
+fn detected_by(set: &ShiftTestSet) -> BTreeSet<TransitionFault> {
+    set.faults()
+        .iter()
+        .zip(set.statuses())
+        .filter(|(_, &status)| status == TransitionStatus::Detected)
+        .map(|(&fault, _)| fault)
+        .collect()
+}
+
+/// The compacted patterns of [`ShiftFlow`] on multi-chain designs with
+/// faults launch on capture proves untestable, exported as a bench and as
+/// STIL, and replayed on every faulty copy.
+#[test]
+fn icarus_detects_every_fault_the_launch_on_shift_flow_reports() {
+    let designs = [
+        (shift::hold(("first", "second")), 2),
+        (shift::and_cells(("a", "b")), 2),
+        (sieve(), 2),
+        (shift::counter(), 3),
+    ];
+    let mut gained = 0;
+    for (design, chains) in designs {
+        let stitched = stitch(&design, chains);
+        let set = ShiftFlow::new(&design, &stitched).unwrap().run();
+        let capture = TransitionFlow::new(design.netlist()).run();
+        gained += capture
+            .statuses()
+            .iter()
+            .zip(set.statuses())
+            .filter(|&(&capture, &shift)| {
+                capture == TransitionStatus::Untestable && shift == TransitionStatus::Detected
+            })
+            .count();
+        let (scan_tests, simulated) = shift_simulate(&design, &stitched, set.patterns(), false);
+        let detected = detected_by(&set);
+        assert_eq!(simulated, detected, "{}", design.module());
+        let stil = Stil::new(&stitched, scan_tests.clone()).unwrap();
+        assert_eq!(stil.patterns(), scan_tests);
+        assert!(!stil.stil().is_empty());
+        if !have_icarus() {
+            continue;
+        }
+        let bench = bench(&stitched, scan_tests);
+        assert_eq!(oracle(&stitched.verilog(), &bench), Verdict::Passed);
+        let rejected = rejected(&design, &stitched, &bench);
+        announce(&format!(
+            "icarus launch-on-shift flow: {}: {} patterns, {} reported, {} rejected",
+            design.module(),
+            set.patterns().len(),
+            detected.len(),
+            rejected.len()
+        ));
+        assert_eq!(rejected, detected, "{}", design.module());
+    }
+    assert!(gained > 0);
+}
+
+/// `bits` primary inputs decoded into one output per value, each gated by a
+/// flip-flop that holds: every output needs a vector of its own, so a test
+/// set is larger than one batch of 64.
+fn decoder(bits: usize) -> Design {
+    let mut builder = DesignBuilder::new("decoder");
+    let clk = input(&mut builder, "clk");
+    let selects: Vec<NetId> = (0..bits)
+        .map(|bit| input(&mut builder, &format!("s{bit}")))
+        .collect();
+    let inverted: Vec<NetId> = (0..bits)
+        .map(|bit| {
+            gate(
+                &mut builder,
+                &format!("n{bit}"),
+                GateKind::Not,
+                &[selects[bit]],
+            )
+        })
+        .collect();
+    let q: Vec<NetId> = ["qa", "qb"].iter().map(|name| builder.net(name)).collect();
+    for value in 0..1usize << bits {
+        let mut inputs: Vec<NetId> = (0..bits)
+            .map(|bit| {
+                if value >> bit & 1 == 1 {
+                    selects[bit]
+                } else {
+                    inverted[bit]
+                }
+            })
+            .collect();
+        inputs.push(q[value % 2]);
+        let y = gate(&mut builder, &format!("y{value}"), GateKind::And, &inputs);
+        builder.add_primary_output(y);
+    }
+    for (name, &q) in ["first", "second"].iter().zip(&q) {
+        builder.add_flip_flop(name, q, q, Clock::rising(clk), Reset::None);
+    }
+    build(builder)
+}
+
+#[test]
+fn icarus_passes_a_flow_of_more_than_one_batch() {
+    let design = decoder(6);
+    let stitched = stitch(&design, 2);
+    let set = ShiftFlow::new(&design, &stitched).unwrap().run();
+    assert!(set.patterns().len() > 64, "{}", set.patterns().len());
+    let (scan_tests, simulated) = shift_simulate(&design, &stitched, set.patterns(), false);
+    assert_eq!(scan_tests.len(), set.patterns().len());
+    assert_eq!(simulated, detected_by(&set));
+    assert!(Stil::new(&stitched, scan_tests.clone()).is_ok());
+    if !have_icarus() {
+        return;
+    }
+    let bench = bench(&stitched, scan_tests);
+    assert_eq!(oracle(&stitched.verilog(), &bench), Verdict::Passed);
+    // Faults only a test of the second batch or later detects are still
+    // rejected: a sample of the reported ones.
+    let mut first = LaunchOnShiftSimulator::new(&design, &stitched).unwrap();
+    first.simulate(&set.patterns()[..64]).unwrap();
+    let late: Vec<TransitionFault> = simulated
+        .iter()
+        .copied()
+        .filter(|&fault| !first.detected(fault))
+        .filter(|&fault| delayed(&design, &stitched, fault).is_some())
+        .take(4)
+        .collect();
+    assert!(!late.is_empty());
+    for fault in late {
+        let copy = delayed(&design, &stitched, fault).unwrap();
+        assert_eq!(oracle(&copy, &bench), Verdict::Mismatch, "{fault:?}");
     }
 }
 

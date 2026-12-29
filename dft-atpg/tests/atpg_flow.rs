@@ -1108,8 +1108,9 @@ fn without_compaction_no_pattern_is_dropped() {
     // So `a` stuck at 0, `a` stuck at 1, `b` stuck at 1, `c` stuck at 0
     // and the `na` input of `t2` stuck at 1 are asked, and every other
     // target has been detected or is the `t3` input of `y` stuck at 0,
-    // the consensus term, which has no test. Six targets, five tests,
-    // and no test holds an X.
+    // the consensus term, which has no test. Filling each test at once
+    // completes `10X` for b stuck at 1 to `100`, and `0X1` for c stuck
+    // at 0 to `001`.
     let counters = Counters {
         targets: 6,
         cubes: 5,
@@ -1118,20 +1119,27 @@ fn without_compaction_no_pattern_is_dropped() {
             sat_detected: 0,
         },
     };
-    // Both runs hold the same five cubes. The compacted run replays them
-    // in reverse order and leaves `100` out, since `101` detects both
-    // its faults again. Without compaction every pattern stays.
+    // With compaction, `0X1` leaves bc unknown, so the t2 input of y
+    // stuck at 0 still needs its own test, `001`. Reverse-order replay
+    // keeps that later `001` and drops `100` since `101` covers it.
     let on = Flow::new(&netlist).fill(Fill::Zero).run();
     let off = Flow::new(&netlist).fill(Fill::Zero).compaction(false).run();
-    assert_eq!(on.counters(), counters);
+    assert_eq!(
+        on.counters(),
+        Counters {
+            targets: 7,
+            cubes: 6,
+            ..counters
+        }
+    );
     assert_eq!(off.counters(), counters);
     assert_eq!(
         on.patterns(),
         [
             pattern("110"),
             pattern("010"),
-            pattern("001"),
-            pattern("101")
+            pattern("101"),
+            pattern("001")
         ]
     );
     assert_eq!(off.patterns(), patterns);

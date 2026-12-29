@@ -8,23 +8,22 @@
 //! testbench.
 
 pub mod json;
-pub mod verilog_seq;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use dft_atpg::atpg::{Fill, Flow, Status, TestSet};
-use dft_atpg::export::{Capture, Expect, Pattern as ExportPattern, Testbench};
+use dft_atpg::export::{single_capture, Testbench};
 use dft_atpg::fault::{
-    Driver, FaultSite, GateKind, NetId, Netlist, NetlistBuilder, PinId, ScanCellId, Sink,
-    StuckAtFault,
+    Driver, FaultSite, GateKind, NetId, Netlist, PinId, ScanCellId, Sink, StuckAtFault,
 };
-use dft_atpg::scan::{Design, Diagnostic, Diagnostics, Stitched};
+use dft_atpg::scan::{
+    parse_structural_module, Design, Diagnostic, Diagnostics, ParsedModule, Stitched,
+};
 use dft_atpg::sim::{BatchReport, FaultSimulator, Pattern, Tri};
 use dft_atpg::verilog_name::is_plain_name;
 
 use crate::json::JsonWriter;
-use crate::verilog_seq::{parse_structural_module, ParsedModule};
 
 /// Maximum stdin payload accepted by the WASI binary (2 MiB).
 pub const MAX_STDIN_BYTES: usize = 2 * 1024 * 1024;
@@ -203,8 +202,10 @@ fn run_sequential(req: &Request, design: &Design) -> Result<String, (&'static st
     match design.stitch(req.scan_chains) {
         Err(diagnostics) => Ok(write_drc_failure_json(req, design, &diagnostics)),
         Ok(stitched) => {
-            let (capture_nl, input_meta) =
-                build_capture_netlist(design, &stitched).map_err(|e| ("netlist_error", e))?;
+            let capture_nl = stitched
+                .capture_netlist()
+                .map_err(|e| ("netlist_error", e.to_string()))?;
+            let input_meta = capture_inputs_meta(&capture_nl, &stitched);
             let artifacts = execute_atpg(&capture_nl, req.compact);
             let testbench_verilog = build_scan_testbench(&stitched, &capture_nl, &artifacts)?;
 
@@ -274,119 +275,34 @@ fn run_combinational(
     ))
 }
 
-/// Extracts the capture-mode combinational [`Netlist`] from a validated
-/// [`Stitched`] design (`scan_en = 0`, clock held steady, synchronous resets
-/// lowered into functional data gates `<ff>_fd`).
-fn build_capture_netlist(
-    design: &Design,
-    stitched: &Stitched,
-) -> Result<(Netlist, Vec<PortMeta>), String> {
-    let stitched_nl = stitched.design().netlist();
-    let clock_net = stitched.design().flip_flop(ScanCellId(0)).clock().net;
-    let orig_pi_count = design.netlist().primary_inputs().len();
-    let orig_po_count = design.netlist().primary_outputs().len();
-
-    let mut scan_mux_gates = HashSet::with_capacity(stitched_nl.num_scan_cells());
-    let mut functional_d_nets = Vec::with_capacity(stitched_nl.num_scan_cells());
-
-    for cell in stitched_nl.scan_cells() {
-        let sd_net = stitched_nl.pin(stitched_nl.scan_cell(cell).d).net;
-        let Driver::Gate(mux_id) = stitched_nl.driver(sd_net) else {
-            return Err(
-                "internal error: stitched flip-flop D input is not driven by scan mux".into(),
-            );
-        };
-        let mux_gate = stitched_nl.gate(mux_id);
-        scan_mux_gates.insert(mux_id);
-        functional_d_nets.push(mux_gate.inputs()[GateKind::MUX_DATA0]);
-    }
-
-    let orig_pis = &stitched_nl.primary_inputs()[..orig_pi_count];
-    let orig_pos = &stitched_nl.primary_outputs()[..orig_po_count];
-
-    let clock_has_comb_reader = stitched_nl
-        .gates()
-        .filter(|g| !scan_mux_gates.contains(g))
-        .any(|g| stitched_nl.gate(g).inputs().contains(&clock_net))
-        || orig_pos
-            .iter()
-            .any(|&pin| stitched_nl.pin(pin).net == clock_net);
-
-    let mut builder = NetlistBuilder::new();
-    let mut net_map: HashMap<NetId, NetId> = HashMap::new();
-    let mut map_net = |b: &mut NetlistBuilder, old: NetId| -> NetId {
-        *net_map
-            .entry(old)
-            .or_insert_with(|| b.net(stitched_nl.net_name(old)))
-    };
-
-    let mut input_meta = Vec::new();
-    for &pi in orig_pis {
-        if pi == clock_net {
-            continue;
-        }
-        let mapped = map_net(&mut builder, pi);
-        builder.add_primary_input(mapped);
-        input_meta.push(PortMeta {
-            name: stitched_nl.net_name(pi).to_owned(),
+/// Lists the inputs of the capture netlist of `stitched`: the primary inputs,
+/// then one pseudo-primary input per flip-flop in chain order.
+fn capture_inputs_meta(capture_nl: &Netlist, stitched: &Stitched) -> Vec<PortMeta> {
+    let mut input_meta: Vec<PortMeta> = capture_nl
+        .primary_inputs()
+        .iter()
+        .map(|&pi| PortMeta {
+            name: capture_nl.net_name(pi).to_owned(),
             kind: "PI",
             flop: None,
             chain: None,
             pos: None,
-        });
-    }
-
-    if clock_has_comb_reader {
-        let mapped_clk = map_net(&mut builder, clock_net);
-        builder.add_gate(GateKind::Tie0, mapped_clk, &[]);
-    }
-
-    let mut cell_chain_pos: Vec<(usize, usize)> = vec![(0, 0); stitched_nl.num_scan_cells()];
+        })
+        .collect();
+    let design = stitched.design();
     for chain in stitched.chain_map().chains() {
         for (pos, &cell) in chain.flip_flops().iter().enumerate() {
-            cell_chain_pos[cell.index()] = (chain.index(), pos);
+            let q = design.netlist().scan_cell(cell).q;
+            input_meta.push(PortMeta {
+                name: design.netlist().net_name(q).to_owned(),
+                kind: "PPI",
+                flop: Some(design.flip_flop(cell).name().to_owned()),
+                chain: Some(chain.index()),
+                pos: Some(pos),
+            });
         }
     }
-
-    for cell in stitched_nl.scan_cells() {
-        let q_old = stitched_nl.scan_cell(cell).q;
-        let d_old = functional_d_nets[cell.index()];
-        let q_new = map_net(&mut builder, q_old);
-        let d_new = map_net(&mut builder, d_old);
-        builder.add_scan_cell(q_new, d_new);
-
-        let ff_name = stitched.design().flip_flop(cell).name().to_owned();
-        let (chain_idx, pos_idx) = cell_chain_pos[cell.index()];
-        input_meta.push(PortMeta {
-            name: stitched_nl.net_name(q_old).to_owned(),
-            kind: "PPI",
-            flop: Some(ff_name),
-            chain: Some(chain_idx),
-            pos: Some(pos_idx),
-        });
-    }
-
-    for gate_id in stitched_nl.gates() {
-        if scan_mux_gates.contains(&gate_id) {
-            continue;
-        }
-        let view = stitched_nl.gate(gate_id);
-        let out_new = map_net(&mut builder, view.output());
-        let in_new: Vec<NetId> = view
-            .inputs()
-            .iter()
-            .map(|&n| map_net(&mut builder, n))
-            .collect();
-        builder.add_gate(view.kind(), out_new, &in_new);
-    }
-
-    for &po_pin in orig_pos {
-        let po_new = map_net(&mut builder, stitched_nl.pin(po_pin).net);
-        builder.add_primary_output(po_new);
-    }
-
-    let capture_nl = builder.build().map_err(|e| e.to_string())?;
-    Ok((capture_nl, input_meta))
+    input_meta
 }
 
 fn execute_atpg(netlist: &Netlist, compact_enabled: bool) -> AtpgArtifacts {
@@ -443,14 +359,6 @@ fn tri_char(tri: Tri) -> char {
     }
 }
 
-fn tri_to_expect(tri: Tri) -> Expect {
-    match tri {
-        Tri::Zero => Expect::Zero,
-        Tri::One => Expect::One,
-        Tri::Unknown => Expect::DontCare,
-    }
-}
-
 fn build_scan_testbench(
     stitched: &Stitched,
     capture_nl: &Netlist,
@@ -463,59 +371,8 @@ fn build_scan_testbench(
                 .to_owned(),
         );
     }
-
-    let num_pis = capture_nl.primary_inputs().len();
-    let num_pos = capture_nl.primary_outputs().len();
-    let chain_lengths: Vec<usize> = stitched
-        .chain_map()
-        .chains()
-        .iter()
-        .map(|c| c.length())
-        .collect();
-
-    let mut export_patterns = Vec::with_capacity(patterns.len());
-    for (p_idx, pat) in patterns.iter().enumerate() {
-        let vals = pat.values();
-        let inputs: Vec<bool> = vals[..num_pis].iter().map(|&v| v == Tri::One).collect();
-
-        let mut load = Vec::with_capacity(chain_lengths.len());
-        let mut ppi_cursor = num_pis;
-        for &len in &chain_lengths {
-            let chain_bits: Vec<bool> = vals[ppi_cursor..ppi_cursor + len]
-                .iter()
-                .map(|&v| v == Tri::One)
-                .collect();
-            load.push(chain_bits);
-            ppi_cursor += len;
-        }
-
-        let outputs: Vec<Expect> = (0..num_pos)
-            .map(|o| tri_to_expect(good_output_tri(&artifacts.batch_reports, p_idx, o)))
-            .collect();
-
-        let mut response = Vec::with_capacity(chain_lengths.len());
-        let mut ppo_cursor = num_pos;
-        for &len in &chain_lengths {
-            let chain_resp: Vec<Expect> = (ppo_cursor..ppo_cursor + len)
-                .map(|o| tri_to_expect(good_output_tri(&artifacts.batch_reports, p_idx, o)))
-                .collect();
-            response.push(chain_resp);
-            ppo_cursor += len;
-        }
-
-        export_patterns.push(ExportPattern {
-            name: format!("p{p_idx}"),
-            capture: Capture::Single,
-            load,
-            pushed_out: Vec::new(),
-            inputs,
-            outputs,
-            response,
-        });
-    }
-
-    let bench = Testbench::new(stitched, export_patterns)
-        .map_err(|e| ("testbench_error", e.to_string()))?;
+    let tests = single_capture(stitched, capture_nl, patterns);
+    let bench = Testbench::new(stitched, tests).map_err(|e| ("testbench_error", e.to_string()))?;
     Ok(bench.verilog())
 }
 
@@ -1669,7 +1526,7 @@ endmodule
         };
         let stitched = design.stitch(2).expect("stitch 2 chains");
         assert_eq!(stitched.chain_map().shift_cycles(), 2);
-        let (capture_nl, _) = build_capture_netlist(&design, &stitched).expect("capture nl");
+        let capture_nl = stitched.capture_netlist().expect("capture nl");
         let compacted = execute_atpg(&capture_nl, true);
         let uncompacted = execute_atpg(&capture_nl, false);
         let (compacted_set, uncompacted_set) = (&compacted.test_set, &uncompacted.test_set);
