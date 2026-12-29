@@ -160,7 +160,8 @@ impl<'a> TransitionAtpg<'a> {
     ///
     /// # Panics
     ///
-    /// Panics if `fault` names a site outside the netlist.
+    /// Panics if `fault` is not at a fault site of the netlist: outside it,
+    /// or inside a library cell expansion.
     pub fn generate(&mut self, fault: TransitionFault) -> TransitionOutcome {
         let problem = TwoFrame::new(self.netlist, fault);
         let mut atpg = Atpg::new(problem.netlist())

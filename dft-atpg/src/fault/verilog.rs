@@ -67,7 +67,10 @@
 //! Use `CELL instance (.pin(signal), ...);` with each pin exactly once, in
 //! any order. The cell type must differ from the enclosing module name.
 //! Every pin takes a signal one bit wide, and an output pin one without
-//! constants. A primitive connects its output; a library cell
+//! constants. A library cell is expanded from the truth table of each
+//! `function`, not from its text, so that unknown values give the same
+//! result however the function is spelled; a function may name at most
+//! twelve inputs. A primitive connects its output; a library cell
 //! ([`parse_verilog_with_library`]) may leave an output unconnected.
 //!
 //! | Cell | Escaped Yosys cell | Input pins in graph order | Output |
@@ -130,11 +133,13 @@
 
 mod lexer;
 
+use super::canonical::{canonical, MAX_FUNCTION_INPUTS};
 use super::liberty::{Cell as LibraryCell, Direction as PinDirection, Expr, Library, Logic};
 use super::{GateKind, NetId, Netlist, NetlistBuilder, NetlistError};
 use lexer::{Constant, Tokens};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::rc::Rc;
 
 pub use lexer::{tokenize_verilog, VerilogToken};
 
@@ -242,7 +247,7 @@ fn bit_name(name: &str, range: Option<(u32, u32)>, place: u32) -> String {
 /// avoid all of them whatever the order of the declarations.
 struct PendingCell<'a> {
     instance: &'a str,
-    logic: Logic,
+    logic: Rc<Logic>,
     /// The net each input pin of [`Logic::inputs`] reads, in that order.
     inputs: Vec<NetId>,
     /// The net each output pin of [`Logic::outputs`] drives, in that
@@ -255,6 +260,8 @@ struct Parser<'a> {
     builder: NetlistBuilder,
     library: Option<&'a Library>,
     pending: Vec<PendingCell<'a>>,
+    /// The logic of each library cell instantiated so far, by name.
+    logic: HashMap<&'a str, Rc<Logic>>,
     nets: HashMap<&'a str, Declaration>,
     instances: HashSet<&'a str>,
     num_bits: usize,
@@ -289,6 +296,7 @@ impl<'a> Parser<'a> {
             builder: NetlistBuilder::new(),
             library,
             pending: Vec::new(),
+            logic: HashMap::new(),
             nets: HashMap::new(),
             instances: HashSet::new(),
             num_bits: 0,
@@ -770,9 +778,7 @@ impl<'a> Parser<'a> {
                 .tokens
                 .error_at(at, format!("cell `{}` {reason}", cell.name())));
         }
-        let logic = cell
-            .logic()
-            .map_err(|error| self.tokens.error_at(at, error.to_string()))?;
+        let logic = self.cell_logic(cell, at)?;
         let pins = cell.pins();
         let mut inputs = vec![None; logic.inputs.len()];
         let mut outputs: Vec<Option<NetId>> = vec![None; logic.outputs.len()];
@@ -847,6 +853,37 @@ impl<'a> Parser<'a> {
             outputs,
         });
         Ok(())
+    }
+
+    /// Returns the logic of `cell`, whose type begins at byte `at`, with
+    /// each function in the form it is expanded in.
+    fn cell_logic(&mut self, cell: &'a LibraryCell, at: usize) -> Result<Rc<Logic>, VerilogError> {
+        if let Some(logic) = self.logic.get(cell.name()) {
+            return Ok(Rc::clone(logic));
+        }
+        let mut logic = cell
+            .logic()
+            .map_err(|error| self.tokens.error_at(at, error.to_string()))?;
+        let inputs: Vec<&str> = logic
+            .inputs
+            .iter()
+            .map(|input| input.pin.as_str())
+            .collect();
+        for output in &mut logic.outputs {
+            output.function = canonical(&output.function, &inputs).ok_or_else(|| {
+                self.tokens.error_at(
+                    at,
+                    format!(
+                        "cell `{}` output `{}` has a function of more than {MAX_FUNCTION_INPUTS} inputs",
+                        cell.name(),
+                        output.pin
+                    ),
+                )
+            })?;
+        }
+        let logic = Rc::new(logic);
+        self.logic.insert(cell.name(), Rc::clone(&logic));
+        Ok(logic)
     }
 
     /// Builds the gates of every library cell instance, in source order.

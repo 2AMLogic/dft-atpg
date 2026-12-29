@@ -197,7 +197,8 @@ impl Cell {
     /// Why the reader refuses to expand the cell: it has a sequential
     /// group (`ff`, `ff_bank`, `latch`, `latch_bank` or `statetable`), a
     /// `bus` or `bundle` group, a three-state pin, a pin that is neither
-    /// an input nor an output, an output without a `function`, or the
+    /// an input nor an output, an output without a `function`, a pin
+    /// declared twice or a `pin` group with several names, or the
     /// library defines its name more than once. `None` for a cell that
     /// can be expanded.
     pub fn refusal(&self) -> Option<&str> {
@@ -385,6 +386,12 @@ impl Cell {
         let Some(name) = argument(group) else {
             return self.refuse("has a `pin` group without a name");
         };
+        if group.args.len() > 1 {
+            return self.refuse("has a `pin` group with more than one name");
+        }
+        if self.pins.iter().any(|pin| pin.name == name) {
+            self.refuse(&format!("declares pin `{name}` more than once"));
+        }
         let mut direction = None;
         let mut function = None;
         for item in &group.items {

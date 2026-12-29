@@ -56,6 +56,7 @@
 //! # Ok::<(), dft_atpg::fault::NetlistError>(())
 //! ```
 
+mod canonical;
 mod collapse;
 pub mod liberty;
 mod netlist;

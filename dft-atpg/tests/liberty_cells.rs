@@ -11,14 +11,14 @@
 
 use std::collections::BTreeSet;
 
-use dft_atpg::atpg::{SlackTable, SlackWeighting, TransitionFlow};
+use dft_atpg::atpg::{SlackTable, SlackWeighting, TransitionFlow, TwoFrame};
 use dft_atpg::diagnosis::{ChainOrder, Diagnoser, Failure, FailureLog, Observation};
 use dft_atpg::fault::liberty::Library;
 use dft_atpg::fault::{
     transition_faults, CollapsedFaults, CollapsedTransitionFaults, FaultSite, GateKind, Netlist,
     NetlistBuilder, StuckAtFault, Transition, TransitionFault,
 };
-use dft_atpg::sim::{FaultSimulator, Pattern, Tri};
+use dft_atpg::sim::{simulate_bridges, FaultSimulator, Pattern, SimulationError, Tri};
 
 const CELLS: &str = include_str!("fixtures/cells.lib");
 const SPELLING_AGAIN: &str = include_str!("fixtures/cells_spelled_again.lib");
@@ -1003,7 +1003,10 @@ fn internal_net_names_cannot_collide_with_user_net_names() {
             .collect();
         assert_eq!(
             internal,
-            ["$u1$A$$", "$u1$B", "$u1$C", "$u1$Y$1$", "$u1$Y$2", "$u2$A", "$u3$A", "$u4$A"]
+            [
+                "$u1$A$$", "$u1$B", "$u1$C", "$u1$Y$1$", "$u1$Y$2", "$u1$Y$3", "$u1$Y$4",
+                "$u1$Y$5", "$u1$Y$6", "$u2$A", "$u3$A", "$u4$A"
+            ]
         );
         assert!(netlist
             .fault_sites()
@@ -1121,4 +1124,196 @@ fn the_slack_report_names_a_cell_pin_by_instance_and_pin() {
         json.contains(r#""net": "a", "pin": null, "site": null"#),
         "{json}"
     );
+}
+
+#[test]
+fn unknown_values_cross_a_cell_the_same_way_however_it_is_spelled() {
+    let tri = |code: usize, bit: usize| {
+        [Tri::Zero, Tri::One, Tri::Unknown][code / 3usize.pow(bit as u32) % 3]
+    };
+    for text in [CELLS, SPELLING_AGAIN] {
+        let library = Library::parse(text).unwrap();
+        for case in CASES {
+            let netlist = library.parse_verilog(&instance(case)).unwrap();
+            let width = case.inputs.len();
+            let patterns: Vec<_> = (0..3usize.pow(width as u32))
+                .map(|code| Pattern::new((0..width).map(|bit| tri(code, bit)).collect::<Vec<_>>()))
+                .collect();
+            let reports = FaultSimulator::new(&netlist).simulate(&patterns).unwrap();
+            for report in &reports {
+                for lane in 0..report.patterns {
+                    let code = report.first_pattern + lane;
+                    for (output, word) in case.outputs.iter().zip(&report.good_outputs) {
+                        // Every completion of the unknown inputs.
+                        let values: BTreeSet<bool> = (0..1usize << width)
+                            .map(|c| (0..width).map(|i| c >> i & 1 == 1).collect::<Vec<_>>())
+                            .filter(|v| {
+                                (0..width).all(|i| match tri(code, i) {
+                                    Tri::Zero => !v[i],
+                                    Tri::One => v[i],
+                                    Tri::Unknown => true,
+                                })
+                            })
+                            .map(|v| (output.equation)(&v))
+                            .collect();
+                        let expected = match (values.contains(&false), values.contains(&true)) {
+                            (true, false) => Tri::Zero,
+                            (false, true) => Tri::One,
+                            _ => Tri::Unknown,
+                        };
+                        assert_eq!(word.lane(lane), expected, "{} at {code}", case.cell);
+                    }
+                }
+            }
+        }
+
+        // A select left unknown between two equal data inputs.
+        let netlist = library
+            .parse_verilog(
+                "module m(a, b, s, en, y); input a, b, s, en; output y; wire n;\n\
+                 MUX2 u1 (.A(a), .B(b), .S(s), .Y(n)); AND2 u2 (.A(n), .B(en), .Y(y));\n\
+                 endmodule",
+            )
+            .unwrap();
+        let fault = pin_fault(&netlist, "u2", "B", false);
+        let mut simulator = FaultSimulator::with_faults(&netlist, [fault]);
+        simulator
+            .simulate(&[Pattern::new(vec![
+                Tri::One,
+                Tri::One,
+                Tri::Unknown,
+                Tri::One,
+            ])])
+            .unwrap();
+        assert!(simulator.detected(fault));
+    }
+}
+
+#[test]
+fn an_internal_pin_without_an_internal_net_is_left_out_of_the_tables() {
+    let mut builder = NetlistBuilder::new();
+    let (a, y) = (builder.net("a"), builder.net("y"));
+    builder.add_primary_input(a);
+    builder.add_primary_output(y);
+    builder.add_expansion_gate(GateKind::Buf, y, &[a]);
+    let netlist = builder.build().unwrap();
+    let sites: Vec<_> = netlist.fault_sites().collect();
+    assert_eq!(sites.len(), 3);
+    let stuck = CollapsedFaults::new(&netlist);
+    let transitions = CollapsedTransitionFaults::new(&netlist);
+    assert_eq!(stuck.raw_count(), 6);
+    assert_eq!(transitions.raw_count(), 6);
+    for site in sites {
+        for value in [false, true] {
+            let fault = site.stuck_at(value);
+            assert_eq!(stuck.mapping(fault).fault, fault);
+        }
+        for fault in [site.slow_to_rise(), site.slow_to_fall()] {
+            assert_eq!(transitions.mapping(fault).fault, fault);
+        }
+    }
+}
+
+#[test]
+fn pins_declared_twice_or_together_are_refused_when_instantiated() {
+    let library = Library::parse(
+        r#"library (l) {
+             cell (TWICE) {
+               pin (A) { direction : input; }
+               pin (Y) { direction : output; function : "A"; }
+               pin (Y) { direction : output; function : "!A"; }
+             }
+             cell (TOGETHER) {
+               pin (A, B) { direction : input; }
+               pin (Y) { direction : output; function : "A"; }
+             }
+           }"#,
+    )
+    .unwrap();
+    for (cell, reason) in [
+        ("TWICE", "declares pin `Y` more than once"),
+        ("TOGETHER", "`pin` group with more than one name"),
+    ] {
+        let source =
+            format!("module m(a, y); input a; output y; {cell} u1 (.A(a), .Y(y)); endmodule");
+        let error = library.parse_verilog(&source).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
+    }
+}
+
+/// An inverter whose output net has two readers, so that its stem is a
+/// class of its own.
+const FORKED: &str = "module m(a, y, z); input a; output y, z;\n\
+                      INV u1 (.A(a), .Y(y)); assign z = y; endmodule";
+
+#[test]
+#[should_panic(expected = "not a fault site")]
+fn no_two_frame_problem_is_built_for_a_net_inside_a_cell() {
+    let netlist = library().parse_verilog(FORKED).unwrap();
+    let internal = netlist
+        .nets()
+        .find(|&net| netlist.is_internal_net(net))
+        .unwrap();
+    TwoFrame::new(&netlist, FaultSite::Stem(internal).slow_to_rise());
+}
+
+#[test]
+fn a_bridge_to_a_net_inside_a_cell_is_refused() {
+    let netlist = library().parse_verilog(FORKED).unwrap();
+    let internal = netlist
+        .nets()
+        .find(|&net| netlist.is_internal_net(net))
+        .unwrap();
+    let a = netlist.combinational_inputs()[0];
+    assert!(matches!(
+        simulate_bridges(&netlist, &[(a, internal)], &[]),
+        Err(SimulationError::InvalidBridgePair { .. })
+    ));
+}
+
+#[test]
+fn reports_name_the_cell_output_on_a_stem() {
+    // The input is a constant 0, so `y` cannot rise and the slack report
+    // lists the class of its stem.
+    let netlist = library()
+        .parse_verilog(
+            "module m(y, z); output y, z; INV u1 (.A(1'b1), .Y(y)); assign z = y; endmodule",
+        )
+        .unwrap();
+    let y = netlist.net_id("y").unwrap();
+    let mut table = SlackTable::new(&netlist);
+    table.set(FaultSite::Stem(y).slow_to_rise(), 0.0).unwrap();
+    let tests = TransitionFlow::new(&netlist)
+        .slack(table, SlackWeighting::new(0.0, 100.0).unwrap(), 10)
+        .run();
+    let report = tests.slack_report().unwrap();
+    let sites: Vec<_> = report
+        .undetected_critical_classes()
+        .iter()
+        .map(|class| class.site.as_deref())
+        .collect();
+    assert_eq!(sites, [Some("u1/Y")]);
+    assert!(report.json().contains(r#""site": "u1/Y""#));
+
+    let netlist = library().parse_verilog(FORKED).unwrap();
+    let y = netlist.net_id("y").unwrap();
+    let fault = FaultSite::Stem(y).stuck_at(false);
+    let patterns = every_pattern(1);
+    // `y` is 1 at `a = 0`, so both outputs fail there.
+    let failures = FailureLog {
+        applied: (0..2).collect(),
+        failures: (0..2)
+            .map(|index| Failure {
+                pattern: 0,
+                observation: Observation::Output { index },
+            })
+            .collect(),
+        cut_after: None,
+    };
+    let mut diagnoser = Diagnoser::new(&netlist, &patterns, &ChainOrder::new(vec![])).unwrap();
+    let diagnosis = diagnoser.diagnose(&failures, usize::MAX).unwrap();
+    let first = diagnosis.ranked().first().expect("a candidate");
+    assert!(first.equivalent_faults.contains(&fault));
+    let json = diagnosis.json();
+    assert!(json.contains(r#""net": "y", "driver": "u1/Y""#), "{json}");
 }

@@ -376,8 +376,8 @@ pub struct CriticalClass {
     /// The name of the net at the representative's site.
     pub net: String,
     /// `instance/pin` when the representative sits on the input pin of a
-    /// library cell instance, and `None` otherwise, when `net` names the
-    /// site.
+    /// library cell instance or on the stem of a net a cell output
+    /// drives, and `None` otherwise, when `net` names the site.
     pub site: Option<String>,
     /// The slack of the class.
     pub slack_ps: f64,
@@ -470,9 +470,9 @@ impl SlackReport {
             }
             report.undetected_total += 1;
             if report.undetected.len() < limit {
-                let pin_of = |site| match site {
-                    FaultSite::Pin(pin) => Some(pin),
-                    FaultSite::Stem(_) => None,
+                let cell_pin = match fault.site {
+                    FaultSite::Stem(net) => netlist.cell_output(net),
+                    FaultSite::Pin(pin) => netlist.cell_pin(pin),
                 };
                 let net = match fault.site {
                     FaultSite::Stem(net) => net,
@@ -481,9 +481,7 @@ impl SlackReport {
                 report.undetected.push(CriticalClass {
                     representative: fault,
                     net: netlist.net_name(net).to_owned(),
-                    site: pin_of(fault.site)
-                        .and_then(|pin| netlist.cell_pin(pin))
-                        .map(|cell_pin| cell_pin.name()),
+                    site: cell_pin.map(|cell_pin| cell_pin.name()),
                     slack_ps,
                     status,
                     faults: class.faults,

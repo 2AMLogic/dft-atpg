@@ -930,9 +930,13 @@ impl Netlist {
         })
     }
 
-    /// Returns whether the netlist holds a library cell expansion.
+    /// Returns whether any net or pin lies inside a library cell
+    /// expansion, and so is not a fault site.
     pub fn has_expansion(&self) -> bool {
-        self.internal_nets.iter().any(|&internal| internal)
+        self.internal_nets
+            .iter()
+            .chain(&self.internal_pins)
+            .any(|&internal| internal)
     }
 
     /// Returns the scan cell `cell`.

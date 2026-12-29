@@ -139,6 +139,7 @@ impl CollapsedFaults {
 
         collapse_equivalences(graph, &mut full);
         collapse_dominance(graph, &mut full);
+        // Rows exist for every net and pin; drop those that are not sites.
         let mappings = if graph.has_expansion() {
             project(graph, &sites, num_nets, &full)
         } else {

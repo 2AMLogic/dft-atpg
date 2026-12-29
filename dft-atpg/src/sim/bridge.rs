@@ -156,7 +156,8 @@ impl BridgeReport {
 ///
 /// Returns [`SimulationError::PatternLength`] for an ill-sized pattern
 /// or [`SimulationError::InvalidBridgePair`] for a repeated endpoint
-/// within a pair or an out-of-range endpoint.
+/// within a pair, an out-of-range endpoint or one that is inside a library
+/// cell expansion.
 pub fn simulate_bridges(
     netlist: &Netlist,
     pairs: &[(NetId, NetId)],
@@ -212,7 +213,9 @@ fn bridge_trials(
     let mut seen = HashSet::new();
     let mut trials = Vec::new();
     for (pair, &(a, b)) in pairs.iter().enumerate() {
-        if a == b || a.index() >= netlist.num_nets() || b.index() >= netlist.num_nets() {
+        let outside =
+            |net: NetId| net.index() >= netlist.num_nets() || netlist.is_internal_net(net);
+        if a == b || outside(a) || outside(b) {
             return Err(SimulationError::InvalidBridgePair { pair, a, b });
         }
         if !seen.insert((a.min(b), a.max(b))) {
