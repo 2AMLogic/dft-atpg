@@ -10,6 +10,11 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-30
+
+- **PR #145**: feat(fault): expand Liberty cells in the mapped Verilog reader with pin faults
+- **Issue #140**: Read netlists mapped to a standard-cell library by taking cell functions from Liberty
+
 ### 2026-12-29
 
 - **PR #142**: feat(cli): add dft-atpg command: mapped Verilog in, scan netlist, patterns and coverage out
