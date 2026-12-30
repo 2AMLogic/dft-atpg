@@ -12,6 +12,16 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-29
 
+- **PR #142**: feat(cli): add dft-atpg command: mapped Verilog in, scan netlist, patterns and coverage out
+- **PR #143**: feat(sim): measure pattern coverage for two-net bridging faults
+- **PR #141**: refactor(export): share scan-load bit lookup across Verilog and STIL exporters
+- **PR #137**: feat(atpg): add ShiftFlow launch-on-shift ATPG flow with compaction and slack coverage
+- **PR #136**: Preserve all nine good/faulty values in PODEM
+- **Issue #138** (closed): Add a dft-atpg command: mapped Verilog in, scan netlist, test patterns and coverage report out
+- **Issue #139** (closed): Simulate two-net bridging faults and report which existing patterns detect them
+- **Issue #132** (closed): Share scan-load bit lookup across Verilog and STIL exporters
+- **Issue #134** (closed): Add ShiftFlow launch-on-shift ATPG flow with fault dropping, ShiftPattern compaction, and chronos slack-weighted coverage
+- **Issue #135** (closed): Implement Muth 9-valued D-calculus implication engine in PODEM for multi-path reconvergent sensitization
 - **PR #130**: Add precomputed fault dictionaries for stuck-at and transition diagnosis
 - **Issue #129** (closed): Add precomputed fault dictionary construction, serialization, and failure-log lookup for stuck-at and transition diagnosis
 
