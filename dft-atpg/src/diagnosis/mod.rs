@@ -99,6 +99,11 @@
 //! `reader`. The same log gives the same text, and the text holds at most
 //! `limit` candidates.
 //!
+//! The schema is `dft-atpg/diagnosis/1`. For a netlist with library cells
+//! it is `dft-atpg/diagnosis/2`, under which a stem fault on a net that a
+//! cell output drives also has `driver`, that pin as `instance/pin`, and
+//! the `reader` of a cell input pin is `instance/pin` too.
+//!
 //! ```
 //! use dft_atpg::diagnosis::{ChainOrder, Diagnoser, Failure, FailureLog, Observation};
 //! use dft_atpg::fault::{FaultSite, GateKind, NetlistBuilder};
@@ -168,6 +173,10 @@ pub use transition::{TransitionCandidate, TransitionDiagnoser, TransitionDiagnos
 /// The `schema` value of every diagnosis. It names the members of the
 /// JSON; a change to them is a change to this value.
 const SCHEMA: &str = "dft-atpg/diagnosis/1";
+
+/// The `schema` value for a netlist with library cells, whose stem faults
+/// can have a `driver` member and whose `reader` can name a cell pin.
+const LIBRARY_SCHEMA: &str = "dft-atpg/diagnosis/2";
 
 /// The rank of a scan cell outside the tester's chain order.
 const UNOBSERVED_RANK: usize = usize::MAX;

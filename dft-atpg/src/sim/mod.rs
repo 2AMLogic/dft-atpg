@@ -119,7 +119,8 @@ impl Pattern {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SimulationError {
-    /// A bridge needs two distinct net indices in the supplied netlist.
+    /// A bridge needs two distinct nets of the supplied netlist, neither
+    /// of them inside a library cell expansion.
     InvalidBridgePair {
         /// Index in the caller's pair list.
         pair: usize,

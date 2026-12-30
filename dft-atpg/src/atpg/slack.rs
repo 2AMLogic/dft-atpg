@@ -10,12 +10,18 @@ use std::fmt;
 
 use super::report::line;
 use super::TransitionStatus;
-use crate::fault::{CollapsedTransitionFaults, FaultSite, Netlist, TransitionFault};
+use crate::fault::{
+    CollapsedTransitionFaults, FaultSite, FaultSites, Netlist, Transition, TransitionFault,
+};
 use crate::json::{self, escaped, Value};
 use crate::sim::LaunchScheme;
 
 /// The `schema` value of the slack coverage report.
 const SCHEMA: &str = "dft-atpg/transition-slack-coverage/1";
+
+/// The `schema` value for a netlist with library cells, whose class entries
+/// also have a `site` member.
+const LIBRARY_SCHEMA: &str = "dft-atpg/transition-slack-coverage/2";
 
 /// Why slack input or a weight parameter was refused.
 #[derive(Clone, Debug, PartialEq)]
@@ -155,16 +161,21 @@ impl std::error::Error for SlackError {}
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlackTable<'a> {
     netlist: &'a Netlist,
-    /// By [`TransitionFault::index`]. Every value is finite.
+    sites: FaultSites,
+    /// By the position among the netlist's transition faults, as
+    /// [`CollapsedTransitionFaults::mappings`] orders them. Every value
+    /// is finite.
     slacks: Vec<Option<f64>>,
 }
 
 impl<'a> SlackTable<'a> {
     /// Creates a table for `netlist` with every fault unannotated.
     pub fn new(netlist: &'a Netlist) -> Self {
+        let sites = FaultSites::of(netlist);
         Self {
             netlist,
-            slacks: vec![None; 2 * (netlist.num_nets() + netlist.num_pins())],
+            slacks: vec![None; sites.len()],
+            sites,
         }
     }
 
@@ -232,19 +243,28 @@ impl<'a> SlackTable<'a> {
     }
 
     /// Annotates both edges of the stem of the net called `name` and of
-    /// every sink pin that reads it.
+    /// every sink pin that reads it and is a fault site. Nothing is written
+    /// when an error is returned.
     ///
     /// # Errors
     ///
     /// Returns [`SlackError::UnknownNet`] for a name the netlist does not
-    /// have and [`SlackError::NonFiniteSlack`] for a slack that is not
+    /// have, [`SlackError::UnknownSite`] for a net inside a library cell
+    /// expansion and [`SlackError::NonFiniteSlack`] for a slack that is not
     /// finite.
     pub fn set_net(&mut self, name: &str, slack_ps: f64) -> Result<(), SlackError> {
         let netlist = self.netlist;
         let net = netlist.net_id(name).ok_or_else(|| SlackError::UnknownNet {
             net: name.to_owned(),
         })?;
-        let pins = netlist.fanout(net).iter().copied().map(FaultSite::Pin);
+        // The stem comes first, so a refusal happens before any write. The
+        // pins of an expansion that read the net are not sites.
+        let pins = netlist
+            .fanout(net)
+            .iter()
+            .copied()
+            .map(FaultSite::Pin)
+            .filter(|&site| netlist.is_fault_site(site));
         for site in std::iter::once(FaultSite::Stem(net)).chain(pins) {
             self.set(site.slow_to_rise(), slack_ps)?;
             self.set(site.slow_to_fall(), slack_ps)?;
@@ -263,15 +283,10 @@ impl<'a> SlackTable<'a> {
     }
 
     fn fault_index(&self, fault: TransitionFault) -> Result<usize, SlackError> {
-        let num_nets = self.netlist.num_nets();
-        let known = match fault.site {
-            FaultSite::Stem(net) => net.index() < num_nets,
-            FaultSite::Pin(pin) => pin.index() < self.netlist.num_pins(),
-        };
-        if !known {
-            return Err(SlackError::UnknownSite { site: fault.site });
-        }
-        Ok(fault.index(num_nets))
+        self.sites
+            .slot(fault.site)
+            .map(|slot| 2 * slot + usize::from(fault.transition == Transition::SlowToFall))
+            .ok_or(SlackError::UnknownSite { site: fault.site })
     }
 
     pub(super) fn netlist(&self) -> &'a Netlist {
@@ -285,17 +300,17 @@ impl<'a> SlackTable<'a> {
         classes: &CollapsedTransitionFaults,
         targets: &mut [TransitionFault],
     ) -> Vec<ClassSlack> {
-        let num_nets = self.netlist.num_nets();
         let mut class_slacks = vec![ClassSlack::default(); self.slacks.len()];
         for (mapping, &slack) in classes.mappings().iter().zip(&self.slacks) {
-            let class = &mut class_slacks[mapping.representative.index(num_nets)];
+            let class = &mut class_slacks[classes.row(mapping.representative)];
             class.faults += 1;
             if let Some(slack) = slack {
                 class.slack_ps = Some(class.slack_ps.map_or(slack, |old| old.min(slack)));
             }
         }
-        let slack =
-            |fault| class_slacks[classes.mapping(fault).representative.index(num_nets)].slack_ps;
+        let slack = |fault: TransitionFault| {
+            class_slacks[classes.row(classes.mapping(fault).representative)].slack_ps
+        };
         targets.sort_by(|&a, &b| tighter(slack(a), slack(b)));
         class_slacks
     }
@@ -373,6 +388,10 @@ pub struct CriticalClass {
     pub representative: TransitionFault,
     /// The name of the net at the representative's site.
     pub net: String,
+    /// `instance/pin` when the representative sits on the input pin of a
+    /// library cell instance or on the stem of a net a cell output
+    /// drives, and `None` otherwise, when `net` names the site.
+    pub site: Option<String>,
     /// The slack of the class.
     pub slack_ps: f64,
     /// What the run concluded about the representative.
@@ -387,6 +406,7 @@ pub struct CriticalClass {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlackReport {
     scheme: LaunchScheme,
+    library_cells: bool,
     weighting: SlackWeighting,
     total_faults: usize,
     annotated_faults: usize,
@@ -416,6 +436,7 @@ impl SlackReport {
     ) -> Self {
         let mut report = Self {
             scheme,
+            library_cells: table.netlist().has_library_cells(),
             weighting,
             total_faults: statuses.len(),
             annotated_faults: 0,
@@ -453,7 +474,7 @@ impl SlackReport {
         // Only representatives hold class data, including in an uncollapsed run.
         let netlist = table.netlist();
         for &fault in targets {
-            let index = fault.index(netlist.num_nets());
+            let index = table.sites.transition_row(fault);
             let class = class_slacks[index];
             let Some(slack_ps) = class.slack_ps else {
                 continue;
@@ -464,6 +485,10 @@ impl SlackReport {
             }
             report.undetected_total += 1;
             if report.undetected.len() < limit {
+                let cell_pin = match fault.site {
+                    FaultSite::Stem(net) => netlist.cell_output(net),
+                    FaultSite::Pin(pin) => netlist.cell_pin(pin),
+                };
                 let net = match fault.site {
                     FaultSite::Stem(net) => net,
                     FaultSite::Pin(pin) => netlist.pin(pin).net,
@@ -471,6 +496,7 @@ impl SlackReport {
                 report.undetected.push(CriticalClass {
                     representative: fault,
                     net: netlist.net_name(net).to_owned(),
+                    site: cell_pin.map(|cell_pin| cell_pin.name()),
                     slack_ps,
                     status,
                     faults: class.faults,
@@ -518,12 +544,19 @@ impl SlackReport {
     /// including the bounded list from [`Self::undetected_critical_classes`].
     /// `undetected_critical_classes_cut` counts those left out. `pin` is
     /// the [`PinId`](crate::fault::PinId) index of a sink pin site, and
-    /// `null` for a stem. `untestable` is relative to the `launch_scheme`
+    /// `null` for a stem. For a netlist with library cells the schema is
+    /// `dft-atpg/transition-slack-coverage/2` and each class also has a
+    /// `site` member: [`CriticalClass::site`], or `null`. `untestable` is relative to the `launch_scheme`
     /// with held primary inputs: launch on capture, or launch on shift with
     /// the chains of the stitched design.
     pub fn json(&self) -> String {
         let mut json = String::from("{\n");
-        line(&mut json, format_args!("\"schema\": \"{SCHEMA}\","));
+        let schema = if self.library_cells {
+            LIBRARY_SCHEMA
+        } else {
+            SCHEMA
+        };
+        line(&mut json, format_args!("\"schema\": \"{schema}\","));
         line(
             &mut json,
             format_args!("\"launch_scheme\": \"launch-on-{}\",", self.scheme.name()),
@@ -581,8 +614,18 @@ impl SlackReport {
                     TransitionStatus::Untestable => "untestable",
                     TransitionStatus::Aborted(_) => "aborted",
                 };
+                let site = if self.library_cells {
+                    let name = class.site.as_deref().map_or_else(
+                        || "null".to_owned(),
+                        |site| format!("\"{}\"", escaped(site)),
+                    );
+                    format!("\"site\": {name}, ")
+                } else {
+                    String::new()
+                };
                 format!(
-                    "\n    {{\"net\": \"{}\", \"pin\": {pin}, \"transition\": \"{}\", \
+                    "\n    {{\"net\": \"{}\", \"pin\": {pin}, {site}\
+                     \"transition\": \"{}\", \
                      \"slack_ps\": {}, \"status\": \"{status}\", \"faults\": {}}}",
                     escaped(&class.net),
                     class.representative.transition.name(),

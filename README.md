@@ -19,7 +19,7 @@ Manufactured silicon requires structural test patterns with measured fault cover
 
 ## The plan
 
-1. **Licence gate, structural fault universe collapse, and 64-way bit-parallel fault simulator.** Parse mapped gate-level Verilog netlists, perform structural equivalence and dominance fault collapse, and simulate 64 patterns/faults per word with exact fault-dropping.
+1. **Licence gate, structural fault universe collapse, and 64-way bit-parallel fault simulator.** Parse mapped gate-level Verilog netlists, with the cells of a Liberty library expanded into primitives and faults on their pins ([`dft-atpg/src/fault/liberty.rs`](dft-atpg/src/fault/liberty.rs)), perform structural equivalence and dominance fault collapse, and simulate 64 patterns/faults per word with exact fault-dropping.
 2. **Combinational and full-scan PODEM + CDCL-SAT stuck-at ATPG.** D-frontier / 5-valued and 9-valued implication engine with CDCL-SAT fallback on hard-to-detect faults, untestable/redundant fault proofs, and dynamic/reverse-order test compaction.
 3. **Scan DRC and full-scan chain stitching.** Verify clock/reset controllability, replace DFFs with multiplexed scan cells, balance multi-chain lengths, and verify non-scan equivalence via `formal-lec`-compatible miters.
 4. **Launch-on-capture (LOC) and launch-on-shift (LOS) transition-delay ATPG.** Two-frame slow-to-rise / slow-to-fall pattern generation with optional `chronos` slack-weighted small-delay prioritization. Under either scheme, [`dft-atpg/src/atpg/slack.rs`](dft-atpg/src/atpg/slack.rs) orders the targets by `chronos` setup slack and reports slack-weighted transition coverage; it does not propagate through longest paths, so it is not small-delay defect detection.

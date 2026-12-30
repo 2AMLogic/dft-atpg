@@ -19,3 +19,14 @@ the writer to it. To recapture the baseline at a commit, write
 `Stil::new(&stitched, weave_tests(&design, &stitched))?.stil()` for that
 commit's `weave_tests` to this file, and update the commit, the hash and
 this record.
+
+## `cells.lib`, `cells_spelled_again.lib` and `cells_refused.lib`
+
+Provenance: original construction. Three small Liberty libraries written
+for `tests/liberty_cells.rs` and `tests/yosys_liberty_cells.rs`; no cell is
+taken from any other library. Every function is the equation of its cell,
+written in a different corner of the Liberty `function` grammar on purpose.
+`cells.lib` holds the combinational cells, `cells_spelled_again.lib` the
+same cells with every function written another way that is logically equal,
+and `cells_refused.lib` the cells the reader refuses beside one inverter.
+The provenance line is repeated in each file's header comment.

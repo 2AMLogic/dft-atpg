@@ -303,7 +303,10 @@ impl<'a> Podem<'a> {
             FaultSite::Stem(net) => net.index() < self.netlist.num_nets(),
             FaultSite::Pin(pin) => pin.index() < self.netlist.num_pins(),
         };
-        assert!(in_range, "site outside the fault universe");
+        assert!(
+            in_range && self.netlist.is_fault_site(fault.site),
+            "site outside the fault universe"
+        );
         let mut search = Search::new(self.netlist, &self.scoap, fault);
         let outcome = search.run(self.limits);
         self.statistics = search.statistics;

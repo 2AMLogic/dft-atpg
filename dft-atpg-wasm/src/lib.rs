@@ -1202,7 +1202,11 @@ fn describe_site(
                         format!("PPI scan_{}.Q", cell.index())
                     }
                 }
-                Driver::Gate(g) => format!("{} output stem", netlist.gate(g).kind()),
+                // The stem of a library cell's output is the cell's output pin.
+                Driver::Gate(g) => match netlist.cell_output(net) {
+                    Some(cell_pin) => format!("{cell_pin} output stem"),
+                    None => format!("{} output stem", netlist.gate(g).kind()),
+                },
             };
             let label = format!("{name} ({driver})");
             ("STEM", name, driver, label)
@@ -1218,7 +1222,9 @@ fn describe_pin(
 ) -> (&'static str, String, String, String) {
     let pin = netlist.pin(pin_id);
     let net_name = netlist.net_name(pin.net).to_owned();
-    let loc = match pin.sink {
+    // The input pin of a library cell instance is named by instance and pin.
+    let cell_pin = netlist.cell_pin(pin_id).map(|cell_pin| cell_pin.name());
+    let loc = cell_pin.unwrap_or_else(|| match pin.sink {
         Sink::GateInput { gate, position } => {
             let g = netlist.gate(gate);
             let out_name = netlist.net_name(g.output());
@@ -1233,7 +1239,7 @@ fn describe_pin(
                 format!("PPO(scan_{}.D)", cell.index())
             }
         }
-    };
+    });
     let label = format!("{loc} <- {net_name}");
     ("PIN", net_name, loc, label)
 }

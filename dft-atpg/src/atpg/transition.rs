@@ -160,7 +160,8 @@ impl<'a> TransitionAtpg<'a> {
     ///
     /// # Panics
     ///
-    /// Panics if `fault` names a site outside the netlist.
+    /// Panics if `fault` is not at a fault site of the netlist: outside it,
+    /// or inside a library cell expansion.
     pub fn generate(&mut self, fault: TransitionFault) -> TransitionOutcome {
         let problem = TwoFrame::new(self.netlist, fault);
         let mut atpg = Atpg::new(problem.netlist())
@@ -375,7 +376,6 @@ pub(super) fn run_flow<'a, S: Scheme<'a>>(
     settings: Settings<'a>,
 ) -> TransitionTestSet<S::Test> {
     let netlist = scheme.netlist();
-    let num_nets = netlist.num_nets();
     let faults: Vec<TransitionFault> = transition_faults(netlist).collect();
     let classes = CollapsedTransitionFaults::new(netlist);
     let collapse = settings.collapse;
@@ -413,7 +413,7 @@ pub(super) fn run_flow<'a, S: Scheme<'a>>(
             continue;
         }
         asked += 1;
-        let verdict = &mut verdicts[fault.index(num_nets)];
+        let verdict = &mut verdicts[classes.row(fault)];
         match scheme.generate(fault) {
             Ok(test) => {
                 let (cube, unmerged) = if merge_while_dropping {
@@ -470,7 +470,7 @@ pub(super) fn run_flow<'a, S: Scheme<'a>>(
             } else {
                 // A dropped target the final patterns do not detect
                 // is an error of this integration, reported as such.
-                verdicts[target(fault).index(num_nets)]
+                verdicts[classes.row(target(fault))]
                     .unwrap_or(TransitionStatus::Aborted(Aborted::UnverifiedModel))
             }
         })

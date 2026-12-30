@@ -464,5 +464,8 @@ fn check_site(netlist: &Netlist, fault: TransitionFault) {
         FaultSite::Stem(net) => net.index() < netlist.num_nets(),
         FaultSite::Pin(pin) => pin.index() < netlist.num_pins(),
     };
-    assert!(in_range, "site outside the netlist");
+    assert!(
+        in_range && netlist.is_fault_site(fault.site),
+        "site outside the netlist"
+    );
 }

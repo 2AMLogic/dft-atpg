@@ -101,7 +101,8 @@ impl TwoFrame {
     ///
     /// # Panics
     ///
-    /// Panics if `fault` names a site outside `netlist`.
+    /// Panics if `fault` is not at a fault site of `netlist`: outside it, or
+    /// inside a library cell expansion.
     pub fn new(netlist: &Netlist, fault: TransitionFault) -> Self {
         Self::build(netlist, fault, true)
     }
@@ -204,7 +205,7 @@ impl ShiftTwoFrame {
     ///
     /// # Panics
     ///
-    /// Panics if `fault` names a site outside the netlist of `design`.
+    /// Panics if `fault` is not at a fault site of the netlist of `design`.
     pub fn new(
         design: &Design,
         stitched: &Stitched,
@@ -305,6 +306,13 @@ fn assemble(
     second: &[NetId],
     condition: bool,
 ) -> (Netlist, StuckAtFault) {
+    // Checked on the design: in the two-frame graph the copy of a site
+    // inside a cell expansion is an ordinary site.
+    assert!(
+        netlist.is_fault_site(fault.site),
+        "{:?} is not a fault site of the netlist",
+        fault.site
+    );
     let copy = |frame: &[NetId], net: NetId| frame[net.index()];
     let stuck = fault.stuck_at();
 

@@ -142,7 +142,10 @@ impl Miter {
             FaultSite::Stem(net) => net.index() < netlist.num_nets(),
             FaultSite::Pin(pin) => pin.index() < netlist.num_pins(),
         };
-        assert!(in_range, "site outside the fault universe");
+        assert!(
+            in_range && netlist.is_fault_site(fault.site),
+            "site outside the fault universe"
+        );
         let mut encoder = Encoder::new(netlist, fault);
         encoder.run();
         let inputs = encoder.input_variables();

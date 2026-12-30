@@ -1,0 +1,104 @@
+/* Provenance: original construction. A small Liberty library written for
+   the tests of dft-atpg; no cell is taken from any other library. Every
+   function is the equation of its cell, written in a different corner of
+   the function grammar on purpose: `!` and `'`, `&`, `*` and white space
+   for AND, `|` and `+` for OR, `^`, parentheses, a pin used more than
+   once, two outputs, and the constants. The library holds combinational
+   cells only, so that ABC can map to it in the Yosys comparison; the
+   cells the reader refuses are in cells_refused.lib beside it. */
+library (dft_atpg_cells) {
+  delay_model : table;
+  time_unit : "1ns";
+  capacitive_load_unit (1, pf);
+  voltage_unit : "1V";
+  current_unit : "1mA";
+  pulling_resistance_unit (1, kohm);
+  leakage_power_unit : "nW";
+
+  cell (INV) {
+    pin (A) { direction : input; }
+    pin (Y) { direction : output; function : "A'"; }
+  }
+  cell (BUF) {
+    pin (A) { direction : input; }
+    pin (Y) { direction : output; function : "A"; }
+  }
+  cell (AND2) {
+    pin (A) { direction : input; }
+    pin (B) { direction : input; }
+    pin (Y) { direction : output; function : "A & B"; }
+  }
+  cell (AND3) {
+    pin (A) { direction : input; }
+    pin (B) { direction : input; }
+    pin (C) { direction : input; }
+    pin (Y) { direction : output; function : "(A & B) & C"; }
+  }
+  cell (NAND2) {
+    pin (A) { direction : input; }
+    pin (B) { direction : input; }
+    pin (Y) { direction : output; function : "!(A & B)"; }
+  }
+  cell (NAND3) {
+    pin (A) { direction : input; }
+    pin (B) { direction : input; }
+    pin (C) { direction : input; }
+    pin (Y) { direction : output; function : "(A B C)'"; }
+  }
+  cell (OR2) {
+    pin (A) { direction : input; }
+    pin (B) { direction : input; }
+    pin (Y) { direction : output; function : "A + B"; }
+  }
+  cell (NOR2) {
+    pin (A) { direction : input; }
+    pin (B) { direction : input; }
+    pin (Y) { direction : output; function : "(A | B)'"; }
+  }
+  cell (XOR2) {
+    pin (A) { direction : input; }
+    pin (B) { direction : input; }
+    pin (Y) { direction : output; function : "A ^ B"; }
+  }
+  cell (XNOR2) {
+    pin (A) { direction : input; }
+    pin (B) { direction : input; }
+    pin (Y) { direction : output; function : "!(A ^ B)"; }
+  }
+  cell (MUX2) {
+    pin (A) { direction : input; }
+    pin (B) { direction : input; }
+    pin (S) { direction : input; }
+    pin (Y) { direction : output; function : "(S & B) | (!S & A)"; }
+  }
+  cell (MAJ3) {
+    pin (A) { direction : input; }
+    pin (B) { direction : input; }
+    pin (C) { direction : input; }
+    pin (Y) { direction : output; function : "A & B | A & C | B & C"; }
+  }
+  cell (AOI21) {
+    pin (A) { direction : input; }
+    pin (B) { direction : input; }
+    pin (C) { direction : input; }
+    pin (Y) { direction : output; function : "!((A & B) | C)"; }
+  }
+  cell (OAI21) {
+    pin (A) { direction : input; }
+    pin (B) { direction : input; }
+    pin (C) { direction : input; }
+    pin (Y) { direction : output; function : "!((A | B) & C)"; }
+  }
+  cell (HA) {
+    pin (A) { direction : input; }
+    pin (B) { direction : input; }
+    pin (S) { direction : output; function : "A ^ B"; }
+    pin (C) { direction : output; function : "A B"; }
+  }
+  cell (TIE0) {
+    pin (Y) { direction : output; function : "0"; }
+  }
+  cell (TIE1) {
+    pin (Y) { direction : output; function : "1"; }
+  }
+}

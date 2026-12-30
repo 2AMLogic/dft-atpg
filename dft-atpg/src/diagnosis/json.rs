@@ -3,12 +3,12 @@
 //! Written by hand with a fixed key order, so the same diagnosis gives
 //! the same text. Written from scratch for this crate.
 
-use crate::fault::{FaultSite, Netlist, StuckAtFault, TransitionFault};
+use crate::fault::{FaultSite, NetId, Netlist, PinId, StuckAtFault, TransitionFault};
 use crate::json::escaped;
 
 use super::{
-    transition::SCHEMA as TRANSITION_SCHEMA, Candidate, Diagnosis, TransitionCandidate,
-    TransitionDiagnosis, SCHEMA,
+    transition::{LIBRARY_SCHEMA as TRANSITION_LIBRARY_SCHEMA, SCHEMA as TRANSITION_SCHEMA},
+    Candidate, Diagnosis, TransitionCandidate, TransitionDiagnosis, LIBRARY_SCHEMA, SCHEMA,
 };
 
 /// Returns the comma that follows the entry at `index` of `len`.
@@ -27,13 +27,32 @@ fn line(json: &mut String, indent: usize, text: &str) {
     json.push('\n');
 }
 
+/// What reads the net at `pin`: `instance/pin` for the input pin of a
+/// library cell instance, and otherwise the sink as it is described.
+fn reader(netlist: &Netlist, pin: PinId) -> String {
+    netlist
+        .cell_pin(pin)
+        .map(|cell_pin| cell_pin.name())
+        .unwrap_or_else(|| netlist.pin(pin).sink.to_string())
+}
+
+/// The `driver` member of a stem fault: `instance/pin` when a library
+/// cell output drives the net, and otherwise nothing.
+fn driver(netlist: &Netlist, net: NetId) -> String {
+    netlist
+        .cell_output(net)
+        .map(|cell_pin| format!(", \"driver\": \"{}\"", escaped(&cell_pin.name())))
+        .unwrap_or_default()
+}
+
 /// Returns one fault as a JSON object.
 fn fault_json(netlist: &Netlist, fault: StuckAtFault) -> String {
     let stuck_at = usize::from(fault.stuck_at);
     match fault.site {
         FaultSite::Stem(net) => format!(
-            "{{\"stuck_at\": {stuck_at}, \"site\": \"stem\", \"net\": \"{}\"}}",
-            escaped(netlist.net_name(net))
+            "{{\"stuck_at\": {stuck_at}, \"site\": \"stem\", \"net\": \"{}\"{}}}",
+            escaped(netlist.net_name(net)),
+            driver(netlist, net)
         ),
         FaultSite::Pin(pin) => {
             let observed = netlist.pin(pin);
@@ -41,7 +60,7 @@ fn fault_json(netlist: &Netlist, fault: StuckAtFault) -> String {
                 "{{\"stuck_at\": {stuck_at}, \"site\": \"pin\", \"net\": \"{}\", \"pin\": {}, \"reader\": \"{}\"}}",
                 escaped(netlist.net_name(observed.net)),
                 pin.0,
-                escaped(&observed.sink.to_string())
+                escaped(&reader(netlist, pin))
             )
         }
     }
@@ -52,8 +71,9 @@ fn transition_fault_json(netlist: &Netlist, fault: TransitionFault) -> String {
     let transition = fault.transition.name();
     match fault.site {
         FaultSite::Stem(net) => format!(
-            "{{\"transition\": \"{transition}\", \"site\": \"stem\", \"net\": \"{}\"}}",
-            escaped(netlist.net_name(net))
+            "{{\"transition\": \"{transition}\", \"site\": \"stem\", \"net\": \"{}\"{}}}",
+            escaped(netlist.net_name(net)),
+            driver(netlist, net)
         ),
         FaultSite::Pin(pin) => {
             let observed = netlist.pin(pin);
@@ -61,7 +81,7 @@ fn transition_fault_json(netlist: &Netlist, fault: TransitionFault) -> String {
                 "{{\"transition\": \"{transition}\", \"site\": \"pin\", \"net\": \"{}\", \"pin\": {}, \"reader\": \"{}\"}}",
                 escaped(netlist.net_name(observed.net)),
                 pin.0,
-                escaped(&observed.sink.to_string())
+                escaped(&reader(netlist, pin))
             )
         }
     }
@@ -162,7 +182,12 @@ fn write_ranked<C: Ranked>(
 pub(super) fn write(diagnosis: &Diagnosis<'_>) -> String {
     let netlist = diagnosis.netlist;
     let mut json = String::from("{\n");
-    line(&mut json, 1, &format!("\"schema\": \"{SCHEMA}\","));
+    let schema = if netlist.has_library_cells() {
+        LIBRARY_SCHEMA
+    } else {
+        SCHEMA
+    };
+    line(&mut json, 1, &format!("\"schema\": \"{schema}\","));
     line(
         &mut json,
         1,
@@ -193,11 +218,12 @@ pub(super) fn write(diagnosis: &Diagnosis<'_>) -> String {
 pub(super) fn write_transition(diagnosis: &TransitionDiagnosis<'_>) -> String {
     let netlist = diagnosis.netlist;
     let mut json = String::from("{\n");
-    line(
-        &mut json,
-        1,
-        &format!("\"schema\": \"{TRANSITION_SCHEMA}\","),
-    );
+    let schema = if netlist.has_library_cells() {
+        TRANSITION_LIBRARY_SCHEMA
+    } else {
+        TRANSITION_SCHEMA
+    };
+    line(&mut json, 1, &format!("\"schema\": \"{schema}\","));
     line(&mut json, 1, "\"fault_model\": \"transition\",");
     line(
         &mut json,
