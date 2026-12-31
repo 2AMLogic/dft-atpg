@@ -93,26 +93,17 @@ use dft_atpg::fault::{Driver, FaultSite, GateKind, NetId, Netlist, ScanCellId, S
 use dft_atpg::scan::{Clock, Design, DesignBuilder, Reset, Stitched};
 use dft_atpg::sim::{FaultSimulator, Pattern, Tri};
 
+#[path = "common/design.rs"]
+mod design;
 #[path = "common/icarus.rs"]
 mod icarus;
 
+use design::{gate, input, stitch};
 use icarus::*;
 
 /// The number of chains [`sieve`] is stitched into: three flip-flops in
 /// two chains, so the chains are of unequal length.
 const CHAINS: usize = 2;
-
-fn input(builder: &mut DesignBuilder, name: &str) -> NetId {
-    let net = builder.net(name);
-    builder.add_primary_input(net);
-    net
-}
-
-fn gate(builder: &mut DesignBuilder, name: &str, kind: GateKind, inputs: &[NetId]) -> NetId {
-    let net = builder.net(name);
-    builder.add_gate(kind, net, inputs);
-    net
-}
 
 /// The design under test. Its primary inputs are `clk`, `a` and `b`, its
 /// flip-flops `zeta`, `alpha` and `mid`, declared in that order, drive
@@ -160,12 +151,6 @@ fn sieve() -> Design {
     builder
         .build()
         .unwrap_or_else(|error| panic!("a valid design was rejected: {error}"))
-}
-
-fn stitch(design: &Design, chains: usize) -> Stitched {
-    design
-        .stitch(chains)
-        .unwrap_or_else(|diagnostics| panic!("a valid design was rejected: {diagnostics:?}"))
 }
 
 fn net(design: &Design, name: &str) -> NetId {

@@ -55,6 +55,10 @@ use dft_atpg::sim::{
     FaultSimulator, LaunchOnShiftSimulator, Pattern, ShiftPattern, TransitionSimulator, Tri,
 };
 
+#[path = "common/design.rs"]
+mod design;
+
+use design::{build, gate, input, stitch};
 use Expect::{DontCare, One, Zero};
 
 // --- The reader -------------------------------------------------------------
@@ -1035,30 +1039,6 @@ fn replay(verilog: &str) -> Replay {
 }
 
 // --- The fixtures -----------------------------------------------------------
-
-fn input(builder: &mut DesignBuilder, name: &str) -> NetId {
-    let net = builder.net(name);
-    builder.add_primary_input(net);
-    net
-}
-
-fn gate(builder: &mut DesignBuilder, name: &str, kind: GateKind, inputs: &[NetId]) -> NetId {
-    let net = builder.net(name);
-    builder.add_gate(kind, net, inputs);
-    net
-}
-
-fn build(builder: DesignBuilder) -> Design {
-    builder
-        .build()
-        .unwrap_or_else(|error| panic!("a valid design was rejected: {error}"))
-}
-
-fn stitch(design: &Design, chains: usize) -> Stitched {
-    design
-        .stitch(chains)
-        .unwrap_or_else(|diagnostics| panic!("a valid design was rejected: {diagnostics:?}"))
-}
 
 /// Five flip-flops `a` to `e` behind decode logic, with the primary
 /// inputs `clk`, `p`, `q` and `io`, where `io` is also a primary output,
