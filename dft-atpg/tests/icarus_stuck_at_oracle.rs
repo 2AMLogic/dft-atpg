@@ -773,6 +773,17 @@ fn copies(design: &Design, stitched: &Stitched) -> Vec<(String, String)> {
         .collect()
 }
 
+#[test]
+fn replay_sample_keeps_the_even_indices_in_order() {
+    let copies = ["good", "a", "b", "c", "d"].map(|name| (String::new(), name.to_owned()));
+    let expected = [&copies[0], &copies[2], &copies[4]];
+    for (length, count) in [(0, 0), (1, 1), (4, 2), (5, 3)] {
+        let sample = every_other(&copies[..length]);
+        assert_eq!(sample.len(), count);
+        assert!(sample.eq(expected[..count].iter().copied()));
+    }
+}
+
 /// The parallel bench judges every pattern as the serial one does, one
 /// pattern at a time, on the good design and on every second faulty copy,
 /// keeping one shift cycle. The two chains hold two and one cells, so one
