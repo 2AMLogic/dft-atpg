@@ -87,24 +87,7 @@ mod icarus;
 mod shift;
 
 use icarus::*;
-
-fn input(builder: &mut DesignBuilder, name: &str) -> NetId {
-    let net = builder.net(name);
-    builder.add_primary_input(net);
-    net
-}
-
-fn gate(builder: &mut DesignBuilder, name: &str, kind: GateKind, inputs: &[NetId]) -> NetId {
-    let net = builder.net(name);
-    builder.add_gate(kind, net, inputs);
-    net
-}
-
-fn build(builder: DesignBuilder) -> Design {
-    builder
-        .build()
-        .unwrap_or_else(|error| panic!("a valid design was rejected: {error}"))
-}
+use shift::{build, gate, input, stitch};
 
 /// A two-bit counter with an enable: `d0 = q0 XOR en`, `d1 = q1 XOR
 /// (q0 en)` and the only primary output is `carry = q1 q0 en`.
@@ -152,12 +135,6 @@ fn sieve() -> Design {
     builder.add_primary_output(y);
     builder.add_primary_output(w);
     build(builder)
-}
-
-fn stitch(design: &Design, chains: usize) -> Stitched {
-    design
-        .stitch(chains)
-        .unwrap_or_else(|diagnostics| panic!("a valid design was rejected: {diagnostics:?}"))
 }
 
 /// The pattern written as one of `0`, `1` and `X` per combinational input

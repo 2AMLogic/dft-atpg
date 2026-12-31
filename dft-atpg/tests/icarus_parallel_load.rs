@@ -28,19 +28,15 @@
 //! error.
 
 use dft_atpg::export::{Capture, Expect, Load, Pattern as ScanTest, Testbench};
-use dft_atpg::fault::NetId;
 use dft_atpg::scan::{Clock, Design, DesignBuilder, Reset, Stitched, SCAN_OUT};
 
+#[path = "common/design.rs"]
+mod design;
 #[path = "common/icarus.rs"]
 mod icarus;
 
+use design::{input, stitch};
 use icarus::*;
-
-fn input(builder: &mut DesignBuilder, name: &str) -> NetId {
-    let net = builder.net(name);
-    builder.add_primary_input(net);
-    net
-}
 
 /// Five flip-flops `f0` to `f4`, driving `q0` to `q4`, that each capture
 /// the primary input `in`: a register the scan chains run through, whose
@@ -67,12 +63,6 @@ fn pipeline() -> Design {
     builder
         .build()
         .unwrap_or_else(|error| panic!("a valid design was rejected: {error}"))
-}
-
-fn stitch(design: &Design, chains: usize) -> Stitched {
-    design
-        .stitch(chains)
-        .unwrap_or_else(|diagnostics| panic!("a valid design was rejected: {diagnostics:?}"))
 }
 
 /// A pattern for `pipeline` stitched into two chains, `f0 f1 f2` and

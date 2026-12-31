@@ -21,34 +21,14 @@ use dft_atpg::fault::{GateKind, NetId, Netlist, TransitionFault};
 use dft_atpg::scan::{Clock, Design, DesignBuilder, Reset, Stitched};
 use dft_atpg::sim::{Pattern, ShiftPattern, Tri};
 
+#[path = "design.rs"]
+mod design;
 #[path = "two_frame.rs"]
 pub mod two_frame;
 
+pub use design::{build, gate, input, stitch};
+
 use two_frame::{captures, held, site_value, values};
-
-pub fn input(builder: &mut DesignBuilder, name: &str) -> NetId {
-    let net = builder.net(name);
-    builder.add_primary_input(net);
-    net
-}
-
-pub fn gate(builder: &mut DesignBuilder, name: &str, kind: GateKind, inputs: &[NetId]) -> NetId {
-    let net = builder.net(name);
-    builder.add_gate(kind, net, inputs);
-    net
-}
-
-pub fn build(builder: DesignBuilder) -> Design {
-    builder
-        .build()
-        .unwrap_or_else(|error| panic!("a valid design was rejected: {error}"))
-}
-
-pub fn stitch(design: &Design, chains: usize) -> Stitched {
-    design
-        .stitch(chains)
-        .unwrap_or_else(|diagnostics| panic!("a valid design was rejected: {diagnostics:?}"))
-}
 
 /// Three flip-flops, declared out of name order: `sel = a ? qa : qm`,
 /// `x = sel XOR b`, `nm = (b + qz)'`, `dz = b ? x : qz`, `y = (x qz)'`.
