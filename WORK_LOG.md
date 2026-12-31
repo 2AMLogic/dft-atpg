@@ -10,6 +10,13 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-31
+
+- **PR #150**: test: share the DesignBuilder helpers instead of copying them per test file
+- **PR #149**: Stream every other copy in Icarus replay tests
+- **Issue #148** (closed): Share the DesignBuilder test helpers instead of copying them per test file
+- **Issue #144** (closed): Stream every_other samples in Icarus replay tests
+
 ### 2026-12-30
 
 - **PR #145**: feat(fault): expand Liberty cells in the mapped Verilog reader with pin faults
