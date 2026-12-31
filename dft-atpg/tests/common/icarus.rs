@@ -573,11 +573,8 @@ pub fn forms_agree(
 /// keeps to this sample of the faulty ones: the direct set and read of a
 /// parallel bench are the same on every copy, as a fault changes the
 /// logic around the chains and not the chains.
-pub fn every_other(copies: &[(String, String)]) -> Vec<&(String, String)> {
-    copies
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| index % 2 == 0)
-        .map(|(_, copy)| copy)
-        .collect()
+pub fn every_other(
+    copies: &[(String, String)],
+) -> impl ExactSizeIterator<Item = &(String, String)> {
+    copies.iter().step_by(2)
 }
