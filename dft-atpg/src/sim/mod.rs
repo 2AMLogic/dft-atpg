@@ -85,6 +85,7 @@ use std::collections::HashSet;
 use std::fmt;
 
 use crate::fault::{CollapsedFaults, FaultSite, GateId, NetId, Netlist, PinId, StuckAtFault};
+pub(crate) use bridge::{bridge_trials, BridgeSimulator};
 pub use bridge::{simulate_bridges, BridgeModel, BridgeOutcome, BridgeReport, BridgeTrial};
 pub(crate) use logic::evaluate;
 pub use logic::{Logic, Tri};

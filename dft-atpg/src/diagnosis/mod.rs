@@ -1,6 +1,6 @@
-//! Diagnosis from failing responses: which stuck-at faults, and which
-//! transition faults, explain the observation points that failed when a
-//! pattern set was applied.
+//! Diagnosis from failing responses: which stuck-at faults, which
+//! transition faults and which two-net shorts explain the observation
+//! points that failed when a pattern set was applied.
 //!
 //! # Sources
 //!
@@ -16,7 +16,8 @@
 //! A [`StuckAtDictionary`] or [`TransitionDictionary`] stores the
 //! predictions instead, for many logs against one pattern set.
 //! Transition faults, scored over the two frames of an at-speed test by
-//! [`TransitionDiagnoser`], follow below.
+//! [`TransitionDiagnoser`], and two-net shorts, scored by
+//! [`BridgeDiagnoser`] over the pairs a caller supplies, follow below.
 //!
 //! # The log
 //!
@@ -155,16 +156,39 @@
 //! model and the launch scheme, and its candidates list their raw faults
 //! with the edge each delays.
 
+//! # Bridging faults
+//!
+//! A short between two nets is no fault of a single site, and which two
+//! nets can short is a question about the layout. [`BridgeDiagnoser`]
+//! therefore takes the pairs from its caller and scores each of them
+//! under each resolution rule of
+//! [`BridgeModel::ALL`](crate::sim::BridgeModel::ALL): a trial predicts a
+//! failure at a point when the shorted circuit and the good one hold two
+//! known, different values there, which is the rule
+//! [`simulate_bridges`](crate::sim::simulate_bridges) reports a detection
+//! under. A model that would close a combinational loop is no trial and
+//! is counted apart. The log, what is known, the counts and the ranking
+//! are those of this module: at a covered point where either value is X
+//! the trial predicts no failure, so a failure the tester logged there is
+//! missed and a tester pass there is never extra, and ties come in trial
+//! order, by the first occurrence of the pair and then by the model. Its
+//! JSON, `dft-atpg/diagnosis/bridge/1` or, for a netlist with library
+//! cells, `dft-atpg/diagnosis/bridge/2`, names the model and the two
+//! endpoints by net name, each with the cell output that drives it where
+//! one does.
+
 use std::{collections::HashMap, fmt};
 
 use crate::fault::{CollapsedFaults, Netlist, ScanCellId, StuckAtFault};
 use crate::scan::{Design, Stitched};
 use crate::sim::{check_patterns, FaultSimulator, LaunchOnShiftError, Pattern, SimulationError};
 
+mod bridge;
 mod dictionary;
 mod json;
 mod transition;
 
+pub use bridge::{BridgeCandidate, BridgeDiagnoser, BridgeDiagnosis};
 pub use dictionary::{
     DictionaryError, StuckAtDictionary, TransitionDictionary, MAX_DICTIONARY_PATTERNS,
 };
@@ -467,7 +491,8 @@ impl fmt::Display for ChainOrderError {
 
 impl std::error::Error for ChainOrderError {}
 
-/// Why a [`Diagnoser`] or a [`TransitionDiagnoser`] could not be built.
+/// Why a [`Diagnoser`], a [`TransitionDiagnoser`] or a
+/// [`BridgeDiagnoser`] could not be built.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SetupError {
@@ -496,6 +521,9 @@ pub enum SetupError {
     /// The chain map of a launch-on-shift diagnoser does not fit its
     /// design, or the design has a flip-flop with a reset.
     Shift(LaunchOnShiftError),
+    /// A supplied bridge pair is not two distinct nets of the netlist,
+    /// neither of them inside a library cell expansion.
+    Bridge(SimulationError),
 }
 
 impl fmt::Display for SetupError {
@@ -521,6 +549,7 @@ impl fmt::Display for SetupError {
             ),
             SetupError::Pattern(error) => write!(f, "{error}"),
             SetupError::Shift(error) => write!(f, "{error}"),
+            SetupError::Bridge(error) => write!(f, "{error}"),
         }
     }
 }
