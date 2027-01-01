@@ -1,0 +1,11 @@
+# Keep the branch-prune safety policy until an upstream release preserves it.
+.claude/commands/repo/branches.md
+.agents/skills/repo-branches/SKILL.md
+.claude/commands/repo/reset.md
+.claude/commands/repo/all.md
+.claude/commands/repo/handoff.md
+.agents/skills/repo-reset/SKILL.md
+.agents/skills/repo-all/SKILL.md
+.agents/skills/repo-handoff/SKILL.md
+.claude/skills/repo/references/branches-commit-lookup.md
+.agents/skills/repo/references/branches-commit-lookup.md
