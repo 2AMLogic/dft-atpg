@@ -11,7 +11,10 @@ and balanced full-scan chain insertion, self-checking Verilog testbenches for
 scan replay, stuck-at and transition fault diagnosis from failing-response
 logs, stored fault dictionaries for both, and a CI check for the clean-room licence
 boundary. The simulator also measures [two-net bridging fault coverage](dft-atpg/src/sim/bridge.rs)
-for existing patterns. See [ROADMAP.md](ROADMAP.md) for the plan.
+for existing patterns, and
+[ranks bridging fault candidates](dft-atpg/src/diagnosis/bridge.rs) from a
+failing-response log over the net pairs a caller supplies. See
+[ROADMAP.md](ROADMAP.md) for the plan.
 
 ## Why build this
 

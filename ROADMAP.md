@@ -73,7 +73,12 @@ transition coverage
 launch on shift over every transition fault of a design, with fault
 dropping, compaction over the load and the pushed-out bits, and the same
 slack ordering and coverage report
-([`dft-atpg/src/atpg/shift.rs`](dft-atpg/src/atpg/shift.rs)).
+([`dft-atpg/src/atpg/shift.rs`](dft-atpg/src/atpg/shift.rs)). #152 adds
+bridging fault diagnosis
+([`dft-atpg/src/diagnosis/bridge.rs`](dft-atpg/src/diagnosis/bridge.rs)):
+every net pair a caller supplies is scored, under each resolution model
+that closes no combinational loop, against the failures a tester saw and
+ranked.
 
 ## Now
 
@@ -126,7 +131,9 @@ Then milestone 2 (#2), stuck-at ATPG:
     diagnosis: #69 ranks stuck-at classes from a failure log, #119 ranks
     transition classes from the failures of an at-speed test, #129 stores
     either as a fault dictionary that answers failure logs without
-    simulating, and bridging and open fault diagnosis have no issue yet.
+    simulating, and #152 ranks the two-net shorts a caller supplies from a
+    failure log. Not covered by any issue: where those pairs come from,
+    bridge dictionaries, and open fault diagnosis.
 
 ## Blocked and waiting
 

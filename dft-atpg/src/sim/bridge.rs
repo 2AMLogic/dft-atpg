@@ -8,6 +8,12 @@
 //! either case, holding the resolved stems during a second topological
 //! walk propagates the short to every reader, even one at a lower level
 //! than the other stem's driver.
+//!
+//! [`simulate_bridges`] reports the first pattern that detects each
+//! trial. [`BridgeDiagnoser`](crate::diagnosis::BridgeDiagnoser) needs
+//! the failure each trial predicts at every observation pin instead, so
+//! the walk lives in [`BridgeSimulator`], which both of them drive one
+//! batch at a time.
 
 use std::collections::HashSet;
 
@@ -48,7 +54,7 @@ impl BridgeModel {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::WiredAnd => "wired-and",
             Self::WiredOr => "wired-or",
@@ -173,27 +179,14 @@ pub fn simulate_bridges(
         .iter_mut()
         .filter(|trial| trial.outcome == BridgeOutcome::Undetected)
         .collect();
-    let mut good = vec![Logic::UNKNOWN; netlist.num_nets()];
-    let mut faulty = good.clone();
-    let mut inputs = Vec::new();
+    let mut simulator = BridgeSimulator::new(netlist);
     for (batch, chunk) in patterns.chunks(64).enumerate() {
         if pending.is_empty() {
             break;
         }
-        let used = simulate_good(netlist, chunk, &mut good, &mut inputs);
+        simulator.simulate(chunk);
         pending.retain_mut(|trial| {
-            let (a, b) = (trial.a, trial.b);
-            let resolved = trial.model.resolve(good[a.index()], good[b.index()], used);
-            faulty.copy_from_slice(&good);
-            faulty[a.index()] = resolved;
-            faulty[b.index()] = resolved;
-            propagate_gates(netlist, &mut faulty, &[a, b], used, &mut inputs);
-
-            let mut lanes = 0;
-            for &pin in netlist.combinational_outputs() {
-                let net = netlist.pin(pin).net.index();
-                lanes |= good[net].differences(faulty[net]);
-            }
+            let lanes = simulator.detection_lanes(trial.a, trial.b, trial.model);
             if lanes != 0 {
                 trial.outcome = BridgeOutcome::Detected {
                     first_pattern: batch * 64 + lanes.trailing_zeros() as usize,
@@ -205,8 +198,93 @@ pub fn simulate_bridges(
     Ok(BridgeReport { trials })
 }
 
+/// The good circuit of one batch of patterns, and the short of any trial
+/// on it.
+///
+/// [`simulate`](Self::simulate) evaluates the good circuit once per
+/// batch. Each trial then resolves its two stems, holds them through a
+/// second walk of the gates, and reads the difference the short makes at
+/// every observation pin. Nothing is recorded and no trial affects
+/// another, so the trials of one batch can be read in any order and as
+/// often as wanted.
+pub(crate) struct BridgeSimulator<'a> {
+    netlist: &'a Netlist,
+    /// The good value of every net on the batch simulated last.
+    good: Vec<Logic>,
+    /// The faulty value of every net under the trial read last.
+    faulty: Vec<Logic>,
+    /// Scratch for the inputs of one gate.
+    inputs: Vec<Logic>,
+    /// The differing lanes at every observation pin, in
+    /// [`Netlist::combinational_outputs`] order.
+    points: Vec<u64>,
+    /// The lanes the batch simulated last occupies.
+    used: u64,
+}
+
+impl<'a> BridgeSimulator<'a> {
+    /// Creates a simulator for `netlist`, before any batch is simulated.
+    pub(crate) fn new(netlist: &'a Netlist) -> Self {
+        Self {
+            netlist,
+            good: vec![Logic::UNKNOWN; netlist.num_nets()],
+            faulty: vec![Logic::UNKNOWN; netlist.num_nets()],
+            inputs: Vec::new(),
+            points: vec![0; netlist.combinational_outputs().len()],
+            used: 0,
+        }
+    }
+
+    /// Returns the netlist being simulated.
+    pub(crate) fn netlist(&self) -> &'a Netlist {
+        self.netlist
+    }
+
+    /// Evaluates the good circuit on one nonempty batch of at most 64
+    /// patterns, which must hold one value per combinational input.
+    pub(crate) fn simulate(&mut self, chunk: &[Pattern]) {
+        self.used = simulate_good(self.netlist, chunk, &mut self.good, &mut self.inputs);
+    }
+
+    /// Returns the lanes of the batch simulated last at which the short
+    /// between `a` and `b` under `model` definitely shows, one word per
+    /// observation pin in [`Netlist::combinational_outputs`] order: the
+    /// good value and the faulty one are both known there and differ.
+    pub(crate) fn detection_points(&mut self, a: NetId, b: NetId, model: BridgeModel) -> Vec<u64> {
+        self.differences(a, b, model);
+        self.points.clone()
+    }
+
+    /// Returns those lanes folded into one word, at any observation pin.
+    pub(crate) fn detection_lanes(&mut self, a: NetId, b: NetId, model: BridgeModel) -> u64 {
+        self.differences(a, b, model);
+        self.points.iter().fold(0, |lanes, &point| lanes | point)
+    }
+
+    /// Fills [`points`](Self::points) with the lanes at which the short
+    /// between `a` and `b` under `model` shows at each observation pin.
+    fn differences(&mut self, a: NetId, b: NetId, model: BridgeModel) {
+        let netlist = self.netlist;
+        let resolved = model.resolve(self.good[a.index()], self.good[b.index()], self.used);
+        self.faulty.copy_from_slice(&self.good);
+        self.faulty[a.index()] = resolved;
+        self.faulty[b.index()] = resolved;
+        propagate_gates(
+            netlist,
+            &mut self.faulty,
+            &[a, b],
+            self.used,
+            &mut self.inputs,
+        );
+        for (slot, &pin) in netlist.combinational_outputs().iter().enumerate() {
+            let net = netlist.pin(pin).net.index();
+            self.points[slot] = self.good[net].differences(self.faulty[net]);
+        }
+    }
+}
+
 /// Validates and deduplicates the pairs and marks feedback before the first batch.
-fn bridge_trials(
+pub(crate) fn bridge_trials(
     netlist: &Netlist,
     pairs: &[(NetId, NetId)],
 ) -> Result<Vec<BridgeTrial>, SimulationError> {
